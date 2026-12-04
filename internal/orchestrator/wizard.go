@@ -143,31 +143,46 @@ func (o *Orchestrator) RunWizard(ctx context.Context, cfg transport.Config, req 
 		}
 	}
 
-	inspect, err := o.InspectWithCompat(ctx, cfg, trust)
-	if err != nil {
-		return nil, err
-	}
-	if inspect.HostKeyChanged != nil {
-		return &WizardResult{
-			Status:         "host_key_changed",
-			Summary:        "Ключ SSH роутера обновился — требуется подтверждение",
-			HostKeyChanged: inspect.HostKeyChanged,
-		}, nil
-	}
-	if !inspect.Compat.Supported {
-		return &WizardResult{
-			Status:   "unsupported",
-			Summary:  inspect.Compat.Summary,
-			Passport: inspect.Passport,
-			Compat:   inspect.Compat,
-		}, nil
-	}
-
-	if inspect.Passport.PermanentInstalled {
+	var inspect *InspectionResult
+	for updating := false; ; updating = true {
+		fresh, err := o.InspectWithCompat(ctx, cfg, trust)
+		if err != nil {
+			return nil, err
+		}
+		inspect = fresh
+		if inspect.HostKeyChanged != nil {
+			return &WizardResult{
+				Status:         "host_key_changed",
+				Summary:        "Ключ SSH роутера обновился — требуется подтверждение",
+				HostKeyChanged: inspect.HostKeyChanged,
+			}, nil
+		}
+		if !inspect.Compat.Supported {
+			return &WizardResult{
+				Status:   "unsupported",
+				Summary:  inspect.Compat.Summary,
+				Passport: inspect.Passport,
+				Compat:   inspect.Compat,
+			}, nil
+		}
+		if !inspect.Passport.PermanentInstalled {
+			break
+		}
+		if updating {
+			return nil, errors.New("предыдущая установка осталась на роутере после удаления")
+		}
 		if !req.InstallPermanent {
 			return &WizardResult{
 				Status:   "unsupported",
 				Summary:  "Тест 60с требует чистой конфигурации. Действующая установка сохранена.",
+				Passport: inspect.Passport,
+				Compat:   inspect.Compat,
+			}, nil
+		}
+		if !inspect.Compat.CanPersist {
+			return &WizardResult{
+				Status:   "unsupported",
+				Summary:  "Условия для обновления постоянной установки не выполнены. Действующая установка сохранена.",
 				Passport: inspect.Passport,
 				Compat:   inspect.Compat,
 			}, nil
@@ -378,6 +393,12 @@ func (o *Orchestrator) installPermanent(ctx context.Context, c wizardSSH, host s
 	if err := checked(ctx, c, "запуск службы UNBLOCK", script(plan.Directory, "start.sh"), nil); err != nil {
 		rollbackOnFail()
 		return nil, err
+	}
+	if plan.AutostartMode == "openwrt_procd" {
+		if err := checked(ctx, c, "запуск наблюдения procd", "/etc/init.d/unblock start", nil); err != nil {
+			rollbackOnFail()
+			return nil, err
+		}
 	}
 
 	res, err := c.Run(ctx, script(plan.Directory, "verify.sh"), nil)

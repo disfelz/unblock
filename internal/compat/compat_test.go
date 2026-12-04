@@ -1,6 +1,7 @@
 package compat
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/disfelz/unblock/internal/artifacts"
@@ -73,6 +74,43 @@ func TestEvaluateTunFallback(t *testing.T) {
 	rep := Evaluate(p, "keenetic_entware", true, testManifest())
 	if !rep.Supported || !rep.CanPersist || rep.Mechanism != "tun_iptables" || rep.LANInterface != "br0" {
 		t.Fatalf("expected tun_iptables support, got %+v", rep)
+	}
+}
+
+func TestEvaluateCreditsSpaceOnlyForInstalledUNBLOCK(t *testing.T) {
+	p := &probe.DevicePassport{
+		OSType: probe.OSMiWiFiStock, KernelArch: "aarch64", UserspaceArch: "linux/arm64",
+		IsRoot: true, HasTProxy: true, HasIP: true, HasFlock: true, HasGzip: true,
+		Firewall: probe.FirewallIptables, TotalRAMMB: 385, PersistentDir: "/data/unblock",
+		PersistentFreeMB: 5, ExistingPersistentMB: 14, TmpFreeMB: 16, ExistingTmpMB: 17,
+	}
+	for _, installed := range []bool{false, true} {
+		p.PermanentInstalled = installed
+		rep := Evaluate(p, "miwifi_stock", true, testManifest())
+		if rep.CanPersist != installed {
+			t.Fatalf("installed=%v: CanPersist=%v, checks=%+v", installed, rep.CanPersist, rep.Checks)
+		}
+		if !installed {
+			continue
+		}
+		if rep.StorageStrategy != artifacts.PersistentGzip {
+			t.Fatalf("storage strategy = %v", rep.StorageStrategy)
+		}
+		foundStorage := false
+		for _, check := range rep.Checks {
+			if check.ID != "storage" {
+				continue
+			}
+			foundStorage = true
+			if check.Status != StatusPass ||
+				!strings.Contains(check.Detail, "свободно 5 МиБ + 14 МиБ текущей установки") ||
+				!strings.Contains(check.Detail, "свободно 16 МиБ + 17 МиБ текущей установки") {
+				t.Fatalf("unexpected storage check: %+v", check)
+			}
+		}
+		if !foundStorage {
+			t.Fatal("storage check missing")
+		}
 	}
 }
 

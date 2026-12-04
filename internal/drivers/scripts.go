@@ -199,6 +199,14 @@ func RenderPermanent(driver, base, autostartMode string, p *probe.DevicePassport
 	}
 
 	header := "#!/bin/sh\nset -eu\numask 077\nBASE=" + transport.ShellQuote(base) + "\nRUN_BIN=" + transport.ShellQuote(plan.RuntimeBinaryPath) + "\n"
+	memLimit, gc := "96MiB", 50
+	switch {
+	case p.TotalRAMMB < 256:
+		memLimit, gc = "28MiB", 20
+	case p.TotalRAMMB < 512:
+		memLimit, gc = "48MiB", 25
+	}
+	gcEnv := fmt.Sprintf("GOMEMLIMIT=%s GOGC=%d", memLimit, gc)
 
 	unpackSnippet := `
 ensure_binary() {
@@ -218,42 +226,69 @@ ensure_binary() {
     fi
 }
 `
-	plan.Files["check.sh"] = header + unpackSnippet + "ensure_binary\nexec \"$RUN_BIN\" check -c \"$BASE/config.json\" >/dev/null 2>&1\n"
+	plan.Files["check.sh"] = header + "export " + gcEnv + "\n" + unpackSnippet + "ensure_binary\nexec \"$RUN_BIN\" check -c \"$BASE/config.json\" >/dev/null 2>&1\n"
 
 	if plan.Mechanism == "iptables" || plan.Mechanism == "tun_iptables" {
 		plan.Files["rules-up.sh"] = strings.ReplaceAll(plan.Files["rules-up.sh"], "iptables -t", "iptables -w 2 -t")
 		plan.Files["rules-down.sh"] = strings.ReplaceAll(plan.Files["rules-down.sh"], "iptables -t", "iptables -w 2 -t")
 	}
 	plan.Files["rules-up.sh"] = strings.ReplaceAll(plan.Files["rules-up.sh"], `[ -f "$BASE/pilot-armed" ]`, `[ -f "$BASE/permanent.json" ]`)
+	if plan.Mechanism == "tun_iptables" {
+		plan.Files["rules-up.sh"] = strings.ReplaceAll(plan.Files["rules-up.sh"], "/rp_filter 2>/dev/null || :", "/rp_filter")
+	}
 
-	plan.Files["start.sh"] = header + unpackSnippet + detachService + `
+	plan.Files["start.sh"] = header + "export " + gcEnv + "\n"
+	if autostartMode == "openwrt_procd" {
+		plan.Files["start.sh"] += `
+if [ "${1:-}" = --supervise ]; then
+    while [ -f "$BASE/permanent.json" ]; do
+        "$BASE/start.sh" || :
+        sleep 15
+    done
+    exit 0
+fi
+`
+	}
+	plan.Files["start.sh"] += permanentLock + `flock -n -x 9 || exit 0
 [ -f "$BASE/permanent.json" ] || exit 1
-ensure_binary
-"$BASE/check.sh"
+` + permanentRulesHealth(plan.Mechanism, n) + detachService + `
+reset_rules() {
+    # Keep ownership markers on failure so a later retry can finish cleanup.
+    "$BASE/rules-down.sh" || return "$?"
+    rm -f "$BASE/rules-owned" "$BASE/route-owned" "$BASE/rule-owned" "$BASE/chain-owned"
+}
+
 if [ -s "$BASE/sing-box.pid" ]; then
-    read -r pid < "$BASE/sing-box.pid"
-    case "$pid" in ''|*[!0-9]*) rm -f "$BASE/sing-box.pid" ;;
+    pid=
+    read -r pid < "$BASE/sing-box.pid" || :
+    case "$pid" in ''|*[!0-9]*) ;;
         *)
-            if [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" = "$RUN_BIN" ]; then
-                "$BASE/rules-up.sh"
-                exit 0
+            if [ "$pid" -gt 1 ] && [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" = "$RUN_BIN" ]; then
+                if rules_healthy; then exit 0; fi
+                reset_rules
+                exec "$BASE/rules-up.sh"
             fi
-            rm -f "$BASE/sing-box.pid"
             ;;
     esac
 fi
+reset_rules
+rm -f "$BASE/sing-box.pid"
+"$BASE/check.sh"
 (
+    exec 9>&-
     detach "$RUN_BIN" run -c "$BASE/config.json" </dev/null >/dev/null 2>&1
 ) &
-echo "$!" > "$BASE/sing-box.pid"
+child=$!
+echo "$child" > "$BASE/sing-box.pid"
 sleep 3
-kill -0 "$!"
+kill -0 "$child"
+[ "$(readlink "/proc/$child/exe" 2>/dev/null || :)" = "$RUN_BIN" ]
 "$BASE/rules-up.sh"
 `
 
-	plan.Files["stop.sh"] = header + `
+	plan.Files["stop.sh"] = header + permanentLock + transport.WaitForPilotLock + `
 if [ -f "$BASE/rules-owned" ]; then
-    "$BASE/rules-down.sh" || :
+    "$BASE/rules-down.sh"
 fi
 if [ -s "$BASE/sing-box.pid" ]; then
     read -r pid < "$BASE/sing-box.pid"
@@ -267,20 +302,25 @@ if [ -s "$BASE/sing-box.pid" ]; then
                 done
                 if [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" = "$RUN_BIN" ]; then
                     kill -KILL "$pid" 2>/dev/null || :
+                    sleep 1
+                    [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" != "$RUN_BIN" ]
                 fi
             fi
             ;;
     esac
     rm -f "$BASE/sing-box.pid"
 fi
+if [ "${1:-}" = --uninstall ]; then
+    rm -f "$BASE/permanent.json"
+fi
 `
 	plan.Files["verify.sh"] = header + "DNS_BIND=" + transport.ShellQuote(p.DNSListenAddr) + "\nROUTER_ADDR=" + transport.ShellQuote(p.Host) + "\n" + strings.ReplaceAll(verifyScript, "$BASE/sing-box", "$RUN_BIN")
 
-	enableScript, disableScript := autostartScripts(autostartMode, base, plan.RuntimeBinaryPath)
+	enableScript, disableScript := autostartScripts(autostartMode, base, gcEnv)
 	plan.Files["enable-autostart.sh"] = header + enableScript
 	plan.Files["uninstall.sh"] = header + disableScript + `
 if [ -x "$BASE/stop.sh" ]; then
-    "$BASE/stop.sh" || :
+    "$BASE/stop.sh" --uninstall
 fi
 if [ "$RUN_BIN" != "$BASE/sing-box" ]; then
     rm -f "$RUN_BIN" "$RUN_BIN.tmp"
@@ -291,7 +331,47 @@ rm -rf "$BASE"
 	return plan, nil
 }
 
-func autostartScripts(mode, base, runBin string) (enable, disable string) {
+const permanentLock = `
+[ ! -L /tmp/unblock-start.lock ] || exit 1
+exec 9>>/tmp/unblock-start.lock
+`
+
+func permanentRulesHealth(mechanism string, n Network) string {
+	var body strings.Builder
+	body.WriteString("rules_healthy() {\n    [ -f \"$BASE/rules-owned\" ] || return 1\n")
+	if mechanism == "tun" {
+		body.WriteString("    [ -e /sys/class/net/" + probe.TunInterface + " ]\n}\n")
+		return body.String()
+	}
+
+	body.WriteString("    [ -f \"$BASE/rule-owned\" ] && [ -f \"$BASE/route-owned\" ] && [ -f \"$BASE/chain-owned\" ] || return 1\n")
+	route := table100LocalRoute
+	if mechanism == "tun_iptables" || mechanism == "tun_nftables" {
+		route = table100TunRoute
+		body.WriteString("    [ -e /sys/class/net/" + probe.TunInterface + " ] || return 1\n")
+	}
+	fmt.Fprintf(&body, "    rules=$(ip -4 rule show) || return 1\n    printf '%%s\\n' \"$rules\" | grep -Eq '%s' || return 1\n", probe.PilotRuleSelector)
+	fmt.Fprintf(&body, "    routes=$(read_table100) || return 1\n    [ \"$(printf '%%s\\n' \"$routes\" | wc -l)\" -eq 1 ] || return 1\n    printf '%%s\\n' \"$routes\" | grep -Eq '%s' || return 1\n", route)
+	switch mechanism {
+	case "iptables", "tun_iptables":
+		body.WriteString("    iptables -w 2 -t mangle -S UNBLOCK >/dev/null || return 1\n")
+		fmt.Fprintf(&body, "    iptables -w 2 -t mangle -C PREROUTING -i %s -m comment --comment unblock-lan-v1 -j UNBLOCK || return 1\n", n.Iface())
+		if mechanism == "tun_iptables" && n.RouterIP.Is4() {
+			for _, proto := range []string{"tcp", "udp"} {
+				fmt.Fprintf(&body, "    iptables -w 2 -t nat -C PREROUTING -i %s -d %s/32 -p %s --dport 53 -m comment --comment unblock-lan-v1 -j REDIRECT --to-ports %d || return 1\n", n.Iface(), n.RouterIP, proto, DNSPort)
+			}
+		}
+	case "nftables", "tun_nftables":
+		body.WriteString("    table=$(nft list table inet unblock) || return 1\n    printf '%s\\n' \"$table\" | grep -Fq 'jump pilot' || return 1\n")
+		if mechanism == "tun_nftables" && n.RouterIP.Is4() {
+			fmt.Fprintf(&body, "    printf '%%s\\n' \"$table\" | grep -Fq 'redirect to :%d' || return 1\n", DNSPort)
+		}
+	}
+	body.WriteString("    return 0\n}\n")
+	return table100Routes + body.String()
+}
+
+func autostartScripts(mode, base, gcEnv string) (enable, disable string) {
 	switch mode {
 	case "miwifi_uci":
 		// MiWiFi persists both /etc/config/firewall (UCI) and /etc/crontabs/root (/data/etc/crontabs/root).
@@ -328,26 +408,21 @@ START=95
 STOP=10
 USE_PROCD=1
 BASE=%s
-RUN_BIN=%s
 start_service() {
     [ -f "$BASE/permanent.json" ] || return 1
-    "$BASE/check.sh" || return 1
     procd_open_instance
-    procd_set_param command "$RUN_BIN" run -c "$BASE/config.json"
-    procd_set_param respawn
+    procd_set_param command "$BASE/start.sh" --supervise
+    procd_set_param env %s
+    procd_set_param respawn 3600 5 0
     procd_close_instance
 }
-service_started() {
-    sleep 2
-    "$BASE/rules-up.sh"
-}
-stop_service() {
-    "$BASE/rules-down.sh" || :
+service_stopped() {
+    "$BASE/stop.sh"
 }
 UNBLOCK_PROCD
 chmod 0755 /etc/init.d/unblock
 /etc/init.d/unblock enable
-`, transport.ShellQuote(base), transport.ShellQuote(runBin))
+`, transport.ShellQuote(base), gcEnv)
 		disable = `
 if [ -x /etc/init.d/unblock ]; then
     /etc/init.d/unblock stop 2>/dev/null || :
@@ -602,8 +677,14 @@ func iptablesTun(n Network) (string, string) {
 	var down strings.Builder
 	down.WriteString(`del_ipt() {
     tbl=$1; shift
-    while iptables -t "$tbl" -C "$@" 2>/dev/null; do
-        iptables -t "$tbl" -D "$@" || return 1
+    while :; do
+        if iptables -t "$tbl" -C "$@" 2>/dev/null; then
+            iptables -t "$tbl" -D "$@" || return 1
+        else
+            code=$?
+            [ "$code" -eq 1 ]
+            return
+        fi
     done
 }
 if [ -f "$BASE/chain-owned" ]; then

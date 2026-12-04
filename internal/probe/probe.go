@@ -68,6 +68,8 @@ type DevicePassport struct {
 	PersistentDir        string               `json:"persistent_dir"`
 	PersistentFreeMB     int                  `json:"persistent_free_mb"`
 	TmpFreeMB            int                  `json:"tmp_free_mb"`
+	ExistingPersistentMB int                  `json:"existing_persistent_mb,omitempty"`
+	ExistingTmpMB        int                  `json:"existing_tmp_mb,omitempty"`
 	TotalRAMMB           int                  `json:"total_ram_mb"`
 	HasTun               bool                 `json:"has_tun"`
 	HasTProxy            bool                 `json:"has_tproxy"`
@@ -160,7 +162,6 @@ if command -v uci >/dev/null 2>&1; then
     [ "$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || :)" = "1" ] && echo "uci_flow_offloading"
     [ "$(uci -q get firewall.@defaults[0].flow_offloading_hw 2>/dev/null || :)" = "1" ] && echo "uci_flow_offloading_hw"
 fi
-echo "===PILOT_STATE==="
 pilotdir=/etc/unblock
 if [ -f /usr/share/xiaoqiang/xiaoqiang_version ]; then
     pilotdir=/data/unblock
@@ -169,6 +170,18 @@ elif [ -d /opt/etc/init.d ]; then
 elif [ -d /jffs/scripts ]; then
     pilotdir=/jffs/unblock
 fi
+echo "===EXISTING_PERSISTENT==="
+permanent_gzip=
+for pdir in /data/unblock /etc/unblock /opt/etc/unblock /jffs/unblock /etc/storage/unblock /opt/unblock; do
+    [ -d "$pdir" ] && [ ! -L "$pdir" ] && [ -f "$pdir/permanent.json" ] || continue
+    du -sk "$pdir" 2>/dev/null
+    if [ -f "$pdir/sing-box.gz" ]; then permanent_gzip=1; fi
+done
+echo "===EXISTING_TMP==="
+if [ "$permanent_gzip" = 1 ] && [ -d /tmp/unblock-bin ] && [ ! -L /tmp/unblock-bin ] && [ -f /tmp/unblock-bin/sing-box ]; then
+    du -sk /tmp/unblock-bin 2>/dev/null
+fi
+echo "===PILOT_STATE==="
 for state in /tmp/unblock-lease-v1 /tmp/unblock-pilot /tmp/unblock-bin /tmp/unblock-pilot.log; do
     if [ -e "$state" ] || [ -L "$state" ]; then echo 1; break; fi
 done
@@ -419,6 +432,10 @@ func Parse(host, output string) (*DevicePassport, error) {
 	}
 
 	p.TmpFreeMB = parseDFFreeMB(sections["DF_TMP"])
+	if p.PermanentInstalled {
+		p.ExistingPersistentMB = parseDirectoryMB(sections["EXISTING_PERSISTENT"], p.PersistentDir)
+		p.ExistingTmpMB = parseDirectoryMB(sections["EXISTING_TMP"], "/tmp/unblock-bin")
+	}
 	if kb, err := strconv.Atoi(strings.TrimSpace(sections["MEMTOTAL"])); err == nil {
 		p.TotalRAMMB = kb / 1024
 	}
@@ -441,7 +458,7 @@ func Parse(host, output string) (*DevicePassport, error) {
 	if p.UserspaceArch == "unknown" {
 		p.Warnings = append(p.Warnings, "Архитектура userspace не подтверждена ELF")
 	}
-	if p.PersistentFreeMB < 15 {
+	if p.PersistentFreeMB+p.ExistingPersistentMB < 15 {
 		p.Warnings = append(p.Warnings,
 			fmt.Sprintf("Мало места в постоянном разделе %s (%d МиБ): может использоваться сжатый образ sing-box.gz или временное хранилище", p.PersistentDir, p.PersistentFreeMB))
 	}
@@ -663,4 +680,16 @@ func parseDFFreeMB(line string) int {
 		return 0
 	}
 	return availKB / 1024
+}
+
+func parseDirectoryMB(output, directory string) int {
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[1] == directory {
+			if blocks, err := strconv.Atoi(fields[0]); err == nil && blocks >= 0 {
+				return blocks / 1024
+			}
+		}
+	}
+	return 0
 }

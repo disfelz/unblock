@@ -20,6 +20,8 @@ export interface DevicePassport {
   firewall: string
   persistent_dir: string
   persistent_free_mb: number
+  existing_persistent_mb?: number
+  existing_tmp_mb?: number
   tmp_free_mb: number
   total_ram_mb: number
   has_tun: boolean

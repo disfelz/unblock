@@ -91,21 +91,30 @@ func Evaluate(p *probe.DevicePassport, driverName string, supportsPermanent bool
 
 	const estRawMB = 28
 	const estGzMB = 12
+	effPersist, effTmp := p.PersistentFreeMB, p.TmpFreeMB
+	persistDetail := fmt.Sprintf("свободно %d МиБ", p.PersistentFreeMB)
+	tmpDetail := fmt.Sprintf("свободно %d МиБ", p.TmpFreeMB)
+	if p.PermanentInstalled {
+		effPersist += p.ExistingPersistentMB
+		effTmp += p.ExistingTmpMB
+		persistDetail += fmt.Sprintf(" + %d МиБ текущей установки", p.ExistingPersistentMB)
+		tmpDetail += fmt.Sprintf(" + %d МиБ текущей установки", p.ExistingTmpMB)
+	}
 	storageCanPersist := false
 	switch {
-	case p.PersistentFreeMB >= estRawMB:
+	case effPersist >= estRawMB:
 		r.StorageStrategy = artifacts.PersistentRaw
 		storageCanPersist = true
-		add(RequirementCheck{ID: "storage", Title: "Память для движка", Status: StatusPass, Detail: fmt.Sprintf("%s: свободно %d МиБ (прямая установка)", p.PersistentDir, p.PersistentFreeMB)})
-	case p.HasGzip && p.PersistentFreeMB >= estGzMB && p.TmpFreeMB >= estRawMB+4:
+		add(RequirementCheck{ID: "storage", Title: "Память для движка", Status: StatusPass, Detail: fmt.Sprintf("%s: %s (прямая установка)", p.PersistentDir, persistDetail)})
+	case p.HasGzip && effPersist >= estGzMB && effTmp >= estRawMB+4:
 		r.StorageStrategy = artifacts.PersistentGzip
 		storageCanPersist = true
-		add(RequirementCheck{ID: "storage", Title: "Память для движка", Status: StatusPass, Detail: fmt.Sprintf("%s: %d МиБ (сжатый sing-box.gz -> /tmp, %d МиБ)", p.PersistentDir, p.PersistentFreeMB, p.TmpFreeMB)})
-	case p.TmpFreeMB >= estRawMB+4:
+		add(RequirementCheck{ID: "storage", Title: "Память для движка", Status: StatusPass, Detail: fmt.Sprintf("%s: %s; /tmp: %s (сжатый sing-box.gz)", p.PersistentDir, persistDetail, tmpDetail)})
+	case effTmp >= estRawMB+4:
 		r.StorageStrategy = artifacts.TmpPilot
-		add(RequirementCheck{ID: "storage", Title: "Память для движка", Status: StatusWarn, Detail: fmt.Sprintf("В %s мало места (%d МиБ); доступен только временный тест в /tmp (%d МиБ)", p.PersistentDir, p.PersistentFreeMB, p.TmpFreeMB)})
+		add(RequirementCheck{ID: "storage", Title: "Память для движка", Status: StatusWarn, Detail: fmt.Sprintf("Доступен только временный тест: %s — %s; /tmp — %s", p.PersistentDir, persistDetail, tmpDetail)})
 	default:
-		add(RequirementCheck{ID: "storage", Title: "Память для движка", Status: StatusFail, Detail: fmt.Sprintf("Недостаточно места: %s=%d МиБ, /tmp=%d МиБ", p.PersistentDir, p.PersistentFreeMB, p.TmpFreeMB), Blocking: true})
+		add(RequirementCheck{ID: "storage", Title: "Память для движка", Status: StatusFail, Detail: fmt.Sprintf("Недостаточно места: %s — %s; /tmp — %s", p.PersistentDir, persistDetail, tmpDetail), Blocking: true})
 	}
 
 	switch {

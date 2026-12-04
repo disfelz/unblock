@@ -73,6 +73,27 @@ func TestParse(t *testing.T) {
 	}
 }
 
+func TestParseExistingStorage(t *testing.T) {
+	const sizes = "===EXISTING_PERSISTENT===\n32768 /etc/unblock\n14336 /data/unblock\n===EXISTING_TMP===\n18432 /tmp/unblock-bin\n"
+	for _, installed := range []bool{false, true} {
+		data := sizes
+		if installed {
+			data += "===PERMANENT_INSTALLED===\n1\n"
+		}
+		p, err := Parse("192.168.31.1", strings.Replace(xiaomi, "===END===", data+"===END===", 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if installed {
+			if p.ExistingPersistentMB != 14 || p.ExistingTmpMB != 18 {
+				t.Fatalf("unexpected installed footprint: persistent=%d tmp=%d", p.ExistingPersistentMB, p.ExistingTmpMB)
+			}
+		} else if p.ExistingPersistentMB != 0 || p.ExistingTmpMB != 0 {
+			t.Fatalf("credited footprint without a permanent installation: %+v", p)
+		}
+	}
+}
+
 func TestELFEncodingsAndConflicts(t *testing.T) {
 	const arm64 = "7f454c460201010000000000000000000200b700"
 	const arm32 = "7f454c4601010100000000000000000002002800"

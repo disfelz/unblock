@@ -452,3 +452,142 @@ func TestUniversalDriversAndPolicyTUNPlans(t *testing.T) {
 		})
 	}
 }
+
+func TestPermanentMemoryAndHealthScripts(t *testing.T) {
+	for _, tc := range []struct {
+		ram       int
+		firewall  probe.FirewallType
+		tun       bool
+		env       string
+		mechanism string
+		health    string
+	}{
+		{255, probe.FirewallIptables, false, "GOMEMLIMIT=28MiB GOGC=20", "iptables", "iptables -w 2 -t mangle -S UNBLOCK"},
+		{385, probe.FirewallIptables, true, "GOMEMLIMIT=48MiB GOGC=25", "tun_iptables", "REDIRECT --to-ports 7894"},
+		{511, probe.FirewallNftables, true, "GOMEMLIMIT=48MiB GOGC=25", "tun_nftables", "nft list table inet unblock"},
+		{512, probe.FirewallNftables, false, "GOMEMLIMIT=96MiB GOGC=50", "nftables", "nft list table inet unblock"},
+	} {
+		t.Run(tc.mechanism, func(t *testing.T) {
+			p := &probe.DevicePassport{
+				Host: "192.168.31.1", TotalRAMMB: tc.ram, Firewall: tc.firewall,
+				HasTun: tc.tun, HasTProxy: true, HasIP: true,
+			}
+			if tc.tun {
+				p.OffloadModules = []string{"ecm"}
+			}
+			n := drivers.Network{Upstream: netip.MustParseAddr("198.51.100.4"), Port: 7893}
+			plan, err := drivers.RenderPermanent("openwrt", "/etc/unblock", "openwrt_procd", p, n, artifacts.PersistentGzip)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if plan.Mechanism != tc.mechanism {
+				t.Fatalf("mechanism = %s", plan.Mechanism)
+			}
+			start := plan.Files["start.sh"]
+			for _, snippet := range []string{"export " + tc.env, "flock -n -x 9", "/tmp/unblock-start.lock", "rules_healthy()", tc.health, "exec 9>&-"} {
+				if !strings.Contains(start, snippet) {
+					t.Errorf("start.sh missing %q", snippet)
+				}
+			}
+			if !strings.Contains(plan.Files["enable-autostart.sh"], "procd_set_param env "+tc.env) {
+				t.Fatal("procd environment is missing")
+			}
+			if tc.mechanism == "tun_iptables" && !strings.Contains(plan.Files["rules-up.sh"], "> /proc/sys/net/ipv4/conf/unblock0/rp_filter\n") {
+				t.Fatal("restoring rules must update rp_filter")
+			}
+			shell := os.Getenv("UNBLOCK_TEST_SH")
+			if shell == "" {
+				shell, _ = exec.LookPath("sh")
+			}
+			if shell == "" {
+				t.Skip("POSIX shell unavailable")
+			}
+			for name, body := range plan.Files {
+				cmd := exec.Command(shell, "-n")
+				cmd.Stdin = strings.NewReader(body)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Errorf("%s syntax error: %v: %s", name, err, out)
+				}
+			}
+		})
+	}
+}
+
+func TestPermanentStartRecoveryInShell(t *testing.T) {
+	shell := os.Getenv("UNBLOCK_TEST_SH")
+	if shell == "" {
+		shell, _ = exec.LookPath("sh")
+	}
+	if shell == "" {
+		t.Skip("POSIX shell unavailable")
+	}
+	p := &probe.DevicePassport{TotalRAMMB: 385, Firewall: probe.FirewallIptables, HasTProxy: true, HasIP: true}
+	n := drivers.Network{Upstream: netip.MustParseAddr("198.51.100.4"), Port: 7893}
+	plan, err := drivers.RenderPermanent("miwifi", "/data/unblock", "miwifi_uci", p, n, artifacts.PersistentRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ scenario, trace string }{
+		{"healthy", ""},
+		{"firewall-restarted", "down\nup\n"},
+		{"dead", "down\ncheck\nrun 48MiB 25\nup\n"},
+		{"contended", ""},
+		{"cleanup-failed", "down\n"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, data := range map[string]string{
+				"permanent.json": "{}", "sing-box.pid": "12345\n",
+				"rules-owned": "", "route-owned": "", "rule-owned": "", "chain-owned": "", "trace": "",
+				"rules-down.sh": "#!/bin/sh\nprintf 'down\\n' >> \"$BASE/trace\"\n[ \"$SCENARIO\" != cleanup-failed ]\n",
+				"rules-up.sh":   "#!/bin/sh\nfor marker in rules-owned route-owned rule-owned chain-owned; do [ ! -e \"$BASE/$marker\" ] || exit 1; done\nprintf 'up\\n' >> \"$BASE/trace\"\n",
+				"check.sh":      "#!/bin/sh\nprintf 'check\\n' >> \"$BASE/trace\"\n",
+				"sing-box":      "#!/bin/sh\nif ( : >&9 ) 2>/dev/null; then exit 1; fi\nprintf 'run %s %s\\n' \"$GOMEMLIMIT\" \"$GOGC\" >> \"$BASE/trace\"\n",
+			} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start := strings.NewReplacer(
+				"BASE='/data/unblock'", "export BASE=\"$TEST_BASE\"",
+				"RUN_BIN='/data/unblock/sing-box'", "RUN_BIN=\"$TEST_BASE/sing-box\"",
+				"/tmp/unblock-start.lock", "$TEST_BASE/start.lock",
+				"detach \"$RUN_BIN\"", "\"$RUN_BIN\"",
+			).Replace(plan.Files["start.sh"])
+			// Supply deterministic command results without touching interfaces or processes outside the fixture.
+			mocks := `
+flock() { [ "$SCENARIO" != contended ]; }
+readlink() {
+    if [ "$SCENARIO" = dead ] && [ "$1" = /proc/12345/exe ]; then return 1; fi
+    printf '%s\n' "$RUN_BIN"
+}
+ip() {
+    case "$*" in
+        '-4 rule show') printf '%s\n' '11089: from all fwmark 0x1000000/0x1000000 lookup 100' ;;
+        '-4 route show table 100') printf '%s\n' 'local default dev lo scope host' ;;
+        *) return 1 ;;
+    esac
+}
+iptables() { [ "$SCENARIO" = healthy ]; }
+kill() { return 0; }
+sleep() { wait "$child"; }
+`
+			cmd := exec.Command(shell)
+			cmd.Env = append(os.Environ(), "TEST_BASE="+filepath.ToSlash(dir), "SCENARIO="+tc.scenario)
+			cmd.Stdin = strings.NewReader(mocks + start)
+			out, err := cmd.CombinedOutput()
+			if (err != nil) != (tc.scenario == "cleanup-failed") {
+				t.Fatalf("start: %v: %s", err, out)
+			}
+			got, err := os.ReadFile(filepath.Join(dir, "trace"))
+			if err != nil || string(got) != tc.trace {
+				t.Fatalf("trace = %q, want %q (err=%v, output=%s)", got, tc.trace, err, out)
+			}
+			if tc.scenario == "cleanup-failed" {
+				if _, err := os.Stat(filepath.Join(dir, "rules-owned")); err != nil {
+					t.Fatal("ownership was lost after failed cleanup:", err)
+				}
+			}
+		})
+	}
+}

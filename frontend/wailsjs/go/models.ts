@@ -678,6 +678,8 @@ export namespace probe {
 	    persistent_dir: string;
 	    persistent_free_mb: number;
 	    tmp_free_mb: number;
+	    existing_persistent_mb?: number;
+	    existing_tmp_mb?: number;
 	    total_ram_mb: number;
 	    has_tun: boolean;
 	    has_tproxy: boolean;
@@ -725,6 +727,8 @@ export namespace probe {
 	        this.persistent_dir = source["persistent_dir"];
 	        this.persistent_free_mb = source["persistent_free_mb"];
 	        this.tmp_free_mb = source["tmp_free_mb"];
+	        this.existing_persistent_mb = source["existing_persistent_mb"];
+	        this.existing_tmp_mb = source["existing_tmp_mb"];
 	        this.total_ram_mb = source["total_ram_mb"];
 	        this.has_tun = source["has_tun"];
 	        this.has_tproxy = source["has_tproxy"];
