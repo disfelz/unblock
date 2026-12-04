@@ -358,9 +358,29 @@ func checked(ctx context.Context, c backup.Source, step, cmd string, input *byte
 		if step == "проверка завершения отката" && res.ExitCode == 44 {
 			return errors.New("пилотные пути всё ещё заняты; каталоги без подтверждённого владельца не удалены")
 		}
+		if step == "запуск службы UNBLOCK" {
+			if reason, ok := permanentStartFailures[res.ExitCode]; ok {
+				return fmt.Errorf("%s: %s (код %d)", step, reason, res.ExitCode)
+			}
+		}
 		return fmt.Errorf("%s: роутер вернул код %d", step, res.ExitCode)
 	}
 	return nil
+}
+
+var permanentStartFailures = map[int]string{
+	61: "start.sh: отсутствует permanent.json",
+	62: "start.sh: не удалось получить блокировку или очистить прежнее состояние",
+	63: "start.sh: не прошёл check.sh (подготовка бинарника или проверка конфигурации sing-box)",
+	64: "start.sh: процесс sing-box завершился во время запуска",
+	65: "start.sh: путь /proc/<pid>/exe не совпал с путём sing-box за 10 секунд",
+	66: "start.sh: rules-up.sh завершился без распознанного кода этапа",
+	71: "rules-up.sh: обнаружен конфликт правила IPv4 или таблицы маршрутизации 100",
+	72: "rules-up.sh: цепочка iptables UNBLOCK или таблица nftables inet unblock уже существует",
+	73: "rules-up.sh: интерфейс unblock0 не появился за 10 секунд",
+	74: "rules-up.sh: команда ip завершилась ошибкой при чтении или настройке IPv4-маршрутизации",
+	75: "rules-up.sh: iptables не смог применить правила UNBLOCK",
+	76: "rules-up.sh: nftables не смог применить правила UNBLOCK",
 }
 
 func healthReport(out string) HealthReport {

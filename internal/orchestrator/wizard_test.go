@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ type permFixture struct {
 	files      map[string][]byte
 	calls      []string
 	failVerify bool
+	startCode  int
 	installed  bool
 }
 
@@ -60,7 +62,7 @@ func (f *permFixture) Run(_ context.Context, cmd string, in io.Reader) (*transpo
 		return &transport.ExecResult{}, nil
 	case strings.HasSuffix(cmd, "/start.sh'"):
 		f.calls = append(f.calls, "start")
-		return &transport.ExecResult{}, nil
+		return &transport.ExecResult{ExitCode: f.startCode, Stdout: "synthetic password=fixture-token"}, nil
 	case strings.HasSuffix(cmd, "/verify.sh'"):
 		f.calls = append(f.calls, "verify")
 		if f.failVerify {
@@ -85,19 +87,25 @@ func (f *permFixture) Run(_ context.Context, cmd string, in io.Reader) (*transpo
 	}
 }
 
-func TestInstallPermanentAndAutoUninstallOnVerifyFail(t *testing.T) {
-	for _, fail := range []bool{false, true} {
+func TestInstallPermanentAndAutoUninstallOnFailure(t *testing.T) {
+	for _, tc := range []struct {
+		failVerify bool
+		startCode  int
+	}{{}, {failVerify: true}, {startCode: 73}} {
 		o := New(all.DefaultRegistry(), singbox.New(), singbox.Upstream, nil)
 		o.backupRoot = t.TempDir()
 		o.fetch = func(context.Context, string, string, bool) ([]byte, error) {
 			return []byte("\x7fELF synthetic"), nil
 		}
-		fx := &permFixture{files: map[string][]byte{}, failVerify: fail}
+		fx := &permFixture{files: map[string][]byte{}, failVerify: tc.failVerify, startCode: tc.startCode}
 		prof := engines.ConfigRequest{Mode: engines.ModeSelective, Preset: "ru-direct", ProxyURI: "trojan://secret@198.51.100.4:443"}
 		res, err := o.installPermanent(t.Context(), fx, "192.168.31.1", prof)
-		if fail {
+		if tc.failVerify || tc.startCode != 0 {
 			if err == nil || fx.installed || !strings.Contains(strings.Join(fx.calls, ","), "auto_uninstall") {
-				t.Fatalf("expected auto uninstall on failed verify: res=%+v err=%v calls=%v", res, err, fx.calls)
+				t.Fatalf("expected auto uninstall on failed install: res=%+v err=%v calls=%v", res, err, fx.calls)
+			}
+			if tc.startCode != 0 && !strings.Contains(err.Error(), "интерфейс unblock0 не появился за 10 секунд (код 73)") {
+				t.Fatalf("missing specific start failure: %v", err)
 			}
 		} else {
 			if err != nil || !res.Installed || res.AutostartMode != "miwifi_uci" || res.Mechanism != "tun_iptables" || !fx.installed {
@@ -107,6 +115,26 @@ func TestInstallPermanentAndAutoUninstallOnVerifyFail(t *testing.T) {
 			if err != nil || !un.Clean || fx.installed {
 				t.Fatalf("expected clean uninstall: %+v %v", un, err)
 			}
+		}
+	}
+}
+
+func TestCheckedExplainsPermanentStartFailures(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		want string
+	}{
+		{61, "permanent.json"}, {62, "очистить прежнее состояние"}, {63, "check.sh"},
+		{64, "процесс sing-box завершился"}, {65, "/proc/<pid>/exe"}, {66, "rules-up.sh"},
+		{71, "конфликт"}, {72, "уже существует"}, {73, "unblock0"},
+		{74, "команда ip"}, {75, "iptables"}, {76, "nftables"}, {99, "роутер вернул код"},
+	} {
+		fx := &permFixture{startCode: tc.code}
+		err := checked(t.Context(), fx, "запуск службы UNBLOCK", "/data/unblock/start.sh'", nil)
+		if err == nil || !strings.Contains(err.Error(), tc.want) ||
+			!strings.Contains(err.Error(), fmt.Sprintf("код %d", tc.code)) ||
+			strings.Contains(err.Error(), "fixture-token") {
+			t.Errorf("code %d: unexpected error: %v", tc.code, err)
 		}
 	}
 }

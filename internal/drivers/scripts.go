@@ -14,6 +14,8 @@ import (
 
 const DNSPort = 7894
 
+const routerScriptHeader = "#!/bin/sh\nset -eu\numask 077\nPATH=\"/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}\"\nexport PATH\n"
+
 var excluded = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32"}
 var excludedTun = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3"}
 
@@ -36,7 +38,7 @@ func Render(driver, base string, p *probe.DevicePassport, n Network, procd bool)
 		Files:        map[string]string{},
 	}
 
-	prefix := "#!/bin/sh\nset -eu\numask 077\nBASE=" + transport.ShellQuote(base) + "\n"
+	prefix := routerScriptHeader + "BASE=" + transport.ShellQuote(base) + "\n"
 
 	// 1. Policy-Routed TUN (MARK + ip rule + default dev unblock0 + nat bypass + filter FORWARD + nat DNS REDIRECT)
 	// Proven on Xiaomi AX6000 (MiWiFi 4.4.60 + pppoe-wan + Qualcomm ECM/SFE) without stopping ECM.
@@ -198,7 +200,7 @@ func RenderPermanent(driver, base, autostartMode string, p *probe.DevicePassport
 		plan.RuntimeBinaryPath = RuntimeDir + "/sing-box"
 	}
 
-	header := "#!/bin/sh\nset -eu\numask 077\nBASE=" + transport.ShellQuote(base) + "\nRUN_BIN=" + transport.ShellQuote(plan.RuntimeBinaryPath) + "\n"
+	header := routerScriptHeader + "BASE=" + transport.ShellQuote(base) + "\nRUN_BIN=" + transport.ShellQuote(plan.RuntimeBinaryPath) + "\n"
 	memLimit, gc := "96MiB", 50
 	switch {
 	case p.TotalRAMMB < 256:
@@ -232,10 +234,7 @@ ensure_binary() {
 		plan.Files["rules-up.sh"] = strings.ReplaceAll(plan.Files["rules-up.sh"], "iptables -t", "iptables -w 2 -t")
 		plan.Files["rules-down.sh"] = strings.ReplaceAll(plan.Files["rules-down.sh"], "iptables -t", "iptables -w 2 -t")
 	}
-	plan.Files["rules-up.sh"] = strings.ReplaceAll(plan.Files["rules-up.sh"], `[ -f "$BASE/pilot-armed" ]`, `[ -f "$BASE/permanent.json" ]`)
-	if plan.Mechanism == "tun_iptables" {
-		plan.Files["rules-up.sh"] = strings.ReplaceAll(plan.Files["rules-up.sh"], "/rp_filter 2>/dev/null || :", "/rp_filter")
-	}
+	plan.Files["rules-up.sh"] = strings.ReplaceAll(plan.Files["rules-up.sh"], `[ -f "$BASE/pilot-armed" ] || exit 1`, `[ -f "$BASE/permanent.json" ] || exit 61`)
 
 	plan.Files["start.sh"] = header + "export " + gcEnv + "\n"
 	if autostartMode == "openwrt_procd" {
@@ -249,41 +248,70 @@ if [ "${1:-}" = --supervise ]; then
 fi
 `
 	}
-	plan.Files["start.sh"] += permanentLock + `flock -n -x 9 || exit 0
-[ -f "$BASE/permanent.json" ] || exit 1
-` + permanentRulesHealth(plan.Mechanism, n) + detachService + `
+	plan.Files["start.sh"] += permanentRulesHealth(plan.Mechanism, n) + detachService + `
 reset_rules() {
     # Keep ownership markers on failure so a later retry can finish cleanup.
     "$BASE/rules-down.sh" || return "$?"
     rm -f "$BASE/rules-owned" "$BASE/route-owned" "$BASE/rule-owned" "$BASE/chain-owned"
 }
 
-if [ -s "$BASE/sing-box.pid" ]; then
-    pid=
-    read -r pid < "$BASE/sing-box.pid" || :
-    case "$pid" in ''|*[!0-9]*) ;;
-        *)
-            if [ "$pid" -gt 1 ] && [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" = "$RUN_BIN" ]; then
-                if rules_healthy; then exit 0; fi
-                reset_rules
-                exec "$BASE/rules-up.sh"
-            fi
-            ;;
-    esac
-fi
-reset_rules
-rm -f "$BASE/sing-box.pid"
-"$BASE/check.sh"
-(
-    exec 9>&-
-    detach "$RUN_BIN" run -c "$BASE/config.json" </dev/null >/dev/null 2>&1
-) &
-child=$!
-echo "$child" > "$BASE/sing-box.pid"
-sleep 3
-kill -0 "$child"
-[ "$(readlink "/proc/$child/exe" 2>/dev/null || :)" = "$RUN_BIN" ]
-"$BASE/rules-up.sh"
+apply_rules() {
+    "$BASE/rules-up.sh" && return 0
+    rc=$?
+    case "$rc" in 7[1-6]) return "$rc" ;; *) return 66 ;; esac
+}
+
+start_locked() {
+    command -v flock >/dev/null 2>&1 || return 62
+    flock -n -x 9 || {
+        [ "$?" -eq 1 ] && return 0
+        return 62
+    }
+    [ -f "$BASE/permanent.json" ] || return 61
+    if [ -s "$BASE/sing-box.pid" ]; then
+        pid=
+        read -r pid < "$BASE/sing-box.pid" || :
+        case "$pid" in ''|*[!0-9]*) ;;
+            *)
+                if [ "$pid" -gt 1 ] && [ "$(readlink "/proc/$pid/exe" 2>/dev/null || :)" = "$RUN_BIN" ]; then
+                    if rules_healthy; then return 0; fi
+                    reset_rules || return 62
+                    apply_rules
+                    return "$?"
+                fi
+                ;;
+        esac
+    fi
+    reset_rules || return 62
+    rm -f "$BASE/sing-box.pid" || return 62
+    "$BASE/check.sh" || return 63
+    (
+        exec 9>&-
+        detach "$RUN_BIN" run -c "$BASE/config.json" </dev/null >/dev/null 2>&1
+    ) &
+    child=$!
+    if ! printf '%s\n' "$child" > "$BASE/sing-box.pid"; then
+        kill "$child" 2>/dev/null || :
+        return 62
+    fi
+    attempt=0
+    while :; do
+        kill -0 "$child" 2>/dev/null || return 64
+        if [ "$(readlink "/proc/$child/exe" 2>/dev/null || :)" = "$RUN_BIN" ]; then
+            break
+        fi
+        [ "$attempt" -lt 10 ] || return 65
+        sleep 1 || return 65
+        attempt=$((attempt + 1))
+    done
+    apply_rules
+}
+
+[ -f "$BASE/permanent.json" ] || exit 61
+[ ! -L /tmp/unblock-start.lock ] || exit 62
+start_locked 9>>/tmp/unblock-start.lock && exit 0
+rc=$?
+case "$rc" in 6[1-6]|7[1-6]) exit "$rc" ;; *) exit 62 ;; esac
 `
 
 	plan.Files["stop.sh"] = header + permanentLock + transport.WaitForPilotLock + `
@@ -327,6 +355,7 @@ if [ "$RUN_BIN" != "$BASE/sing-box" ]; then
     rmdir "${RUN_BIN%/*}" 2>/dev/null || :
 fi
 rm -rf "$BASE"
+rm -f /tmp/unblock-start.lock
 `
 	return plan, nil
 }
@@ -545,34 +574,36 @@ rm -f "$BASE/rules-owned"
 
 const policyUp = `[ -f "$BASE/pilot-armed" ] || exit 1
 if [ -e "$BASE/rules-owned" ]; then exit 0; fi
-rules=$(ip -4 rule show)
-routes=$(ip -4 route show table all)
-case "$rules" in *'lookup 100'*|*'11089:'*|*'fwmark 0x1000000'*) exit 1 ;; esac
-case "$routes" in *'table 100'*) exit 1 ;; esac
+rules=$(ip -4 rule show) || exit 74
+routes=$(ip -4 route show table all) || exit 74
+case "$rules" in *'lookup 100'*|*'table 100'*|*'11089:'*|*'fwmark 0x1000000'*) exit 71 ;; esac
+case "$routes" in *'table 100'*) exit 71 ;; esac
 `
 
 const policyInstall = `
 : > "$BASE/rules-owned"
-trap '"$BASE/rules-down.sh"' EXIT
-ip -4 route add local 0.0.0.0/0 dev lo table 100
+trap 'rc=$?; "$BASE/rules-down.sh" || :; exit "$rc"' EXIT
+ip -4 route add local 0.0.0.0/0 dev lo table 100 || exit 74
 : > "$BASE/route-owned"
-ip -4 rule add pref 11089 fwmark 0x01000000/0x01000000 table 100
+ip -4 rule add pref 11089 fwmark 0x01000000/0x01000000 table 100 || exit 74
 : > "$BASE/rule-owned"
 `
 
 const policyInstallTun = `
 attempt=0
 while [ ! -e /sys/class/net/` + probe.TunInterface + ` ]; do
-    [ "$attempt" -lt 6 ] || exit 1
-    sleep 1
+    [ "$attempt" -lt 10 ] || exit 73
+    sleep 1 || exit 73
     attempt=$((attempt + 1))
 done
 : > "$BASE/rules-owned"
-trap '"$BASE/rules-down.sh"' EXIT
-printf '0\n' > /proc/sys/net/ipv4/conf/` + probe.TunInterface + `/rp_filter 2>/dev/null || :
-ip -4 route add default dev ` + probe.TunInterface + ` table 100
+trap 'rc=$?; "$BASE/rules-down.sh" || :; exit "$rc"' EXIT
+if [ -w /proc/sys/net/ipv4/conf/` + probe.TunInterface + `/rp_filter ]; then
+    { printf '0\n' > /proc/sys/net/ipv4/conf/` + probe.TunInterface + `/rp_filter; } 2>/dev/null || :
+fi
+ip -4 route add default dev ` + probe.TunInterface + ` table 100 || exit 74
 : > "$BASE/route-owned"
-ip -4 rule add pref 11089 fwmark 0x01000000/0x01000000 table 100
+ip -4 rule add pref 11089 fwmark 0x01000000/0x01000000 table 100 || exit 74
 : > "$BASE/rule-owned"
 `
 
@@ -651,28 +682,28 @@ func iptablesTun(n Network) (string, string) {
 	fwdBackArgs := fmt.Sprintf("FORWARD -i %s -o %s %s-m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment %s -j ACCEPT", tun, iface, dst, tag)
 
 	var up strings.Builder
-	up.WriteString("if iptables -t mangle -S UNBLOCK >/dev/null 2>&1; then exit 1; fi\n")
+	up.WriteString("if iptables -t mangle -S UNBLOCK >/dev/null 2>&1; then exit 72; fi\n")
 	up.WriteString(policyInstallTun)
-	up.WriteString("iptables -t mangle -N UNBLOCK\n: > \"$BASE/chain-owned\"\n")
-	fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -d %s/32 -j RETURN\n", n.Upstream)
-	up.WriteString("iptables -t mangle -A UNBLOCK -m addrtype --dst-type LOCAL -j RETURN\n")
+	up.WriteString("iptables -t mangle -N UNBLOCK || exit 75\n: > \"$BASE/chain-owned\"\n")
+	fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -d %s/32 -j RETURN || exit 75\n", n.Upstream)
+	up.WriteString("iptables -t mangle -A UNBLOCK -m addrtype --dst-type LOCAL -j RETURN || exit 75\n")
 	for _, cidr := range excludedTun {
-		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -d %s -j RETURN\n", cidr)
+		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -d %s -j RETURN || exit 75\n", cidr)
 	}
 	for _, proto := range []string{"tcp", "udp"} {
-		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -p %s -j MARK --set-xmark 0x01000000/0x01000000\n", proto)
+		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -p %s -j MARK --set-xmark 0x01000000/0x01000000 || exit 75\n", proto)
 	}
-	fmt.Fprintf(&up, "iptables -t filter -I %s\n", fwdOutArgs)
-	fmt.Fprintf(&up, "iptables -t filter -I %s\n", fwdBackArgs)
-	fmt.Fprintf(&up, "iptables -t nat -I %s\n", bypassArgs)
+	fmt.Fprintf(&up, "iptables -t filter -I %s || exit 75\n", fwdOutArgs)
+	fmt.Fprintf(&up, "iptables -t filter -I %s || exit 75\n", fwdBackArgs)
+	fmt.Fprintf(&up, "iptables -t nat -I %s || exit 75\n", bypassArgs)
 	if n.RouterIP.Is4() {
 		rip := n.RouterIP.String()
 		for _, proto := range []string{"tcp", "udp"} {
-			fmt.Fprintf(&up, "iptables -t filter -I INPUT -i %s %s-d %s/32 -p %s --dport %d -m conntrack --ctstate DNAT -m comment --comment %s -j ACCEPT\n", iface, src, rip, proto, DNSPort, tag)
-			fmt.Fprintf(&up, "iptables -t nat -I PREROUTING -i %s %s-d %s/32 -p %s --dport 53 -m comment --comment %s -j REDIRECT --to-ports %d\n", iface, src, rip, proto, tag, DNSPort)
+			fmt.Fprintf(&up, "iptables -t filter -I INPUT -i %s %s-d %s/32 -p %s --dport %d -m conntrack --ctstate DNAT -m comment --comment %s -j ACCEPT || exit 75\n", iface, src, rip, proto, DNSPort, tag)
+			fmt.Fprintf(&up, "iptables -t nat -I PREROUTING -i %s %s-d %s/32 -p %s --dport 53 -m comment --comment %s -j REDIRECT --to-ports %d || exit 75\n", iface, src, rip, proto, tag, DNSPort)
 		}
 	}
-	fmt.Fprintf(&up, "iptables -t mangle -I %s\ntrap - EXIT\n", hookArgs)
+	fmt.Fprintf(&up, "iptables -t mangle -I %s || exit 75\ntrap - EXIT\n", hookArgs)
 
 	var down strings.Builder
 	down.WriteString(`del_ipt() {
@@ -736,9 +767,9 @@ func nftablesTun(n Network) (string, string) {
     iifname "%s" %sip daddr %s meta l4proto { tcp, udp } th dport 53 redirect to :%d
   }`, iface, srcMatch, n.RouterIP.String(), DNSPort)
 	}
-	up := fmt.Sprintf(`if nft list table inet unblock >/dev/null 2>&1; then exit 1; fi
+	up := fmt.Sprintf(`if nft list table inet unblock >/dev/null 2>&1; then exit 72; fi
 %s
-nft -f - <<'UNBLOCK_NFT'
+nft -f - <<'UNBLOCK_NFT' || exit 76
 create table inet unblock
 table inet unblock {
   chain inbound {
@@ -782,22 +813,22 @@ func iptables(n Network) (string, string) {
 		jump = fmt.Sprintf("-i %s -s %s/32 -m comment --comment unblock-pilot-v1 -j UNBLOCK", iface, n.Pilot)
 	}
 	var up strings.Builder
-	up.WriteString("if iptables -t mangle -S UNBLOCK >/dev/null 2>&1; then exit 1; fi\n")
+	up.WriteString("if iptables -t mangle -S UNBLOCK >/dev/null 2>&1; then exit 72; fi\n")
 	up.WriteString(policyInstall)
-	up.WriteString("iptables -t mangle -N UNBLOCK\n: > \"$BASE/chain-owned\"\n")
-	fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -d %s/32 -j RETURN\n", n.Upstream)
-	up.WriteString("iptables -t mangle -A UNBLOCK -p tcp -m multiport --dports 22,80,443 -m addrtype --dst-type LOCAL -j RETURN\n")
+	up.WriteString("iptables -t mangle -N UNBLOCK || exit 75\n: > \"$BASE/chain-owned\"\n")
+	fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -d %s/32 -j RETURN || exit 75\n", n.Upstream)
+	up.WriteString("iptables -t mangle -A UNBLOCK -p tcp -m multiport --dports 22,80,443 -m addrtype --dst-type LOCAL -j RETURN || exit 75\n")
 	for _, proto := range []string{"tcp", "udp"} {
-		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -p %s --dport 53 -j TPROXY --on-port %d --tproxy-mark 0x01000000/0x01000000\n", proto, n.Port)
+		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -p %s --dport 53 -j TPROXY --on-port %d --tproxy-mark 0x01000000/0x01000000 || exit 75\n", proto, n.Port)
 	}
 	for _, cidr := range excluded {
-		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -d %s -j RETURN\n", cidr)
+		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -d %s -j RETURN || exit 75\n", cidr)
 	}
-	up.WriteString("iptables -t mangle -A UNBLOCK -m addrtype --dst-type LOCAL -j RETURN\n")
+	up.WriteString("iptables -t mangle -A UNBLOCK -m addrtype --dst-type LOCAL -j RETURN || exit 75\n")
 	for _, proto := range []string{"tcp", "udp"} {
-		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -p %s -j TPROXY --on-port %d --tproxy-mark 0x01000000/0x01000000\n", proto, n.Port)
+		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -p %s -j TPROXY --on-port %d --tproxy-mark 0x01000000/0x01000000 || exit 75\n", proto, n.Port)
 	}
-	fmt.Fprintf(&up, "iptables -t mangle -I PREROUTING 1 %s\ntrap - EXIT\n", jump)
+	fmt.Fprintf(&up, "iptables -t mangle -I PREROUTING 1 %s || exit 75\ntrap - EXIT\n", jump)
 	down := fmt.Sprintf(`if [ -f "$BASE/chain-owned" ]; then
     if iptables -t mangle -C PREROUTING %[1]s 2>/dev/null; then
         iptables -t mangle -D PREROUTING %[1]s
@@ -824,9 +855,9 @@ func nftables(n Network) (string, string) {
 	if n.WholeLAN {
 		inboundRule = fmt.Sprintf(`iifname "%s" jump pilot`, iface)
 	}
-	up := fmt.Sprintf(`if nft list table inet unblock >/dev/null 2>&1; then exit 1; fi
+	up := fmt.Sprintf(`if nft list table inet unblock >/dev/null 2>&1; then exit 72; fi
 %s
-nft -f - <<'UNBLOCK_NFT'
+nft -f - <<'UNBLOCK_NFT' || exit 76
 create table inet unblock
 table inet unblock {
   chain inbound {

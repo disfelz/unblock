@@ -7,7 +7,7 @@ UNBLOCK помогает проверить роутер по SSH и настр�
 [![Go Version](https://img.shields.io/github/go-mod/go-version/disfelz/unblock?label=Go%20Version)](https://github.com/disfelz/unblock/blob/main/go.mod)
 [![License MIT](https://img.shields.io/github/license/disfelz/unblock?label=License)](https://github.com/disfelz/unblock/blob/main/LICENSE)
 
-[Скачать](https://github.com/disfelz/unblock/releases/tag/v0.1.0-beta.1) · [Совместимость](https://github.com/disfelz/unblock#совместимость) · [Быстрый старт](https://github.com/disfelz/unblock#быстрый-старт) · [Откат](https://github.com/disfelz/unblock#восстановление-по-ssh) · [Отчёт о роутере](https://github.com/disfelz/unblock/issues/new?template=router-report.yml) · [Сборка](https://github.com/disfelz/unblock#сборка-из-исходников)
+[Скачать v0.1.0-beta.2](https://github.com/disfelz/unblock/releases/tag/v0.1.0-beta.2) · [Совместимость](https://github.com/disfelz/unblock#совместимость) · [Быстрый старт](https://github.com/disfelz/unblock#быстрый-старт) · [Откат](https://github.com/disfelz/unblock#восстановление-по-ssh) · [Отчёт о роутере](https://github.com/disfelz/unblock/issues/new?template=router-report.yml) · [Сборка](https://github.com/disfelz/unblock#сборка-из-исходников)
 
 ## Зачем и как это работает
 

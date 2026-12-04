@@ -484,7 +484,8 @@ func TestPermanentMemoryAndHealthScripts(t *testing.T) {
 				t.Fatalf("mechanism = %s", plan.Mechanism)
 			}
 			start := plan.Files["start.sh"]
-			for _, snippet := range []string{"export " + tc.env, "flock -n -x 9", "/tmp/unblock-start.lock", "rules_healthy()", tc.health, "exec 9>&-"} {
+			pathEnv := "PATH=\"/usr/sbin:/sbin:/usr/bin:/bin:${PATH:-}\"\nexport PATH\n"
+			for _, snippet := range []string{pathEnv, "export " + tc.env, "flock -n -x 9", "/tmp/unblock-start.lock", "rules_healthy()", tc.health, "exec 9>&-"} {
 				if !strings.Contains(start, snippet) {
 					t.Errorf("start.sh missing %q", snippet)
 				}
@@ -492,8 +493,16 @@ func TestPermanentMemoryAndHealthScripts(t *testing.T) {
 			if !strings.Contains(plan.Files["enable-autostart.sh"], "procd_set_param env "+tc.env) {
 				t.Fatal("procd environment is missing")
 			}
-			if tc.mechanism == "tun_iptables" && !strings.Contains(plan.Files["rules-up.sh"], "> /proc/sys/net/ipv4/conf/unblock0/rp_filter\n") {
-				t.Fatal("restoring rules must update rp_filter")
+			up := plan.Files["rules-up.sh"]
+			if !strings.Contains(up, pathEnv) {
+				t.Fatal("rules-up.sh needs an explicit PATH")
+			}
+			if tc.mechanism == "tun_iptables" &&
+				!strings.Contains(up, "[ -w /proc/sys/net/ipv4/conf/unblock0/rp_filter ]; then\n    { printf '0\\n' > /proc/sys/net/ipv4/conf/unblock0/rp_filter; } 2>/dev/null || :") {
+				t.Fatal("rp_filter write must be guarded and non-fatal")
+			}
+			if !strings.HasSuffix(plan.Files["uninstall.sh"], "rm -rf \"$BASE\"\nrm -f /tmp/unblock-start.lock\n") {
+				t.Fatal("uninstall must remove its lock last")
 			}
 			shell := os.Getenv("UNBLOCK_TEST_SH")
 			if shell == "" {
@@ -527,12 +536,23 @@ func TestPermanentStartRecoveryInShell(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct{ scenario, trace string }{
-		{"healthy", ""},
-		{"firewall-restarted", "down\nup\n"},
-		{"dead", "down\ncheck\nrun 48MiB 25\nup\n"},
-		{"contended", ""},
-		{"cleanup-failed", "down\n"},
+	for _, tc := range []struct {
+		scenario, trace string
+		code, ticks     int
+	}{
+		{"healthy", "", 0, 0},
+		{"firewall-restarted", "down\nup\n", 0, 0},
+		{"dead", "down\ncheck\nrun 48MiB 25\nup\n", 0, 1},
+		{"slow-exec", "down\ncheck\nrun 48MiB 25\nup\n", 0, 3},
+		{"contended", "", 0, 0},
+		{"missing-manifest", "", 61, 0},
+		{"cleanup-failed", "down\n", 62, 0},
+		{"check-failed", "down\ncheck\n", 63, 0},
+		{"early-exit", "down\ncheck\nrun 48MiB 25\n", 64, 0},
+		{"wrong-exe", "down\ncheck\nrun 48MiB 25\n", 65, 10},
+		{"rules-unknown", "down\nup\n", 66, 0},
+		{"rules-iptables", "down\nup\n", 75, 0},
+		{"rules-nftables", "down\nup\n", 76, 0},
 	} {
 		t.Run(tc.scenario, func(t *testing.T) {
 			dir := t.TempDir()
@@ -540,11 +560,16 @@ func TestPermanentStartRecoveryInShell(t *testing.T) {
 				"permanent.json": "{}", "sing-box.pid": "12345\n",
 				"rules-owned": "", "route-owned": "", "rule-owned": "", "chain-owned": "", "trace": "",
 				"rules-down.sh": "#!/bin/sh\nprintf 'down\\n' >> \"$BASE/trace\"\n[ \"$SCENARIO\" != cleanup-failed ]\n",
-				"rules-up.sh":   "#!/bin/sh\nfor marker in rules-owned route-owned rule-owned chain-owned; do [ ! -e \"$BASE/$marker\" ] || exit 1; done\nprintf 'up\\n' >> \"$BASE/trace\"\n",
-				"check.sh":      "#!/bin/sh\nprintf 'check\\n' >> \"$BASE/trace\"\n",
+				"rules-up.sh":   "#!/bin/sh\nfor marker in rules-owned route-owned rule-owned chain-owned; do [ ! -e \"$BASE/$marker\" ] || exit 1; done\nprintf 'up\\n' >> \"$BASE/trace\"\ncase \"$SCENARIO\" in rules-unknown) exit 1 ;; rules-iptables) exit 75 ;; rules-nftables) exit 76 ;; esac\n",
+				"check.sh":      "#!/bin/sh\nprintf 'check\\n' >> \"$BASE/trace\"\n[ \"$SCENARIO\" != check-failed ]\n",
 				"sing-box":      "#!/bin/sh\nif ( : >&9 ) 2>/dev/null; then exit 1; fi\nprintf 'run %s %s\\n' \"$GOMEMLIMIT\" \"$GOGC\" >> \"$BASE/trace\"\n",
 			} {
 				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.scenario == "missing-manifest" {
+				if err := os.Remove(filepath.Join(dir, "permanent.json")); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -557,8 +582,16 @@ func TestPermanentStartRecoveryInShell(t *testing.T) {
 			// Supply deterministic command results without touching interfaces or processes outside the fixture.
 			mocks := `
 flock() { [ "$SCENARIO" != contended ]; }
+ticks=0
 readlink() {
-    if [ "$SCENARIO" = dead ] && [ "$1" = /proc/12345/exe ]; then return 1; fi
+    case "$SCENARIO" in
+        dead|slow-exec|check-failed|early-exit|wrong-exe)
+            [ "$1" != /proc/12345/exe ] || return 1
+            [ "$ticks" -gt 0 ] || return 1
+            [ "$SCENARIO" != slow-exec ] || [ "$ticks" -ge 3 ] || return 1
+            [ "$SCENARIO" != wrong-exe ] || return 1
+            ;;
+    esac
     printf '%s\n' "$RUN_BIN"
 }
 ip() {
@@ -569,15 +602,33 @@ ip() {
     esac
 }
 iptables() { [ "$SCENARIO" = healthy ]; }
-kill() { return 0; }
-sleep() { wait "$child"; }
+kill() {
+    if [ "$SCENARIO" = early-exit ]; then
+        wait "$child" || :
+        return 1
+    fi
+    return 0
+}
+sleep() {
+    [ "$ticks" -gt 0 ] || wait "$child"
+    ticks=$((ticks + 1))
+    printf '1\n' >> "$BASE/ticks"
+}
 `
 			cmd := exec.Command(shell)
 			cmd.Env = append(os.Environ(), "TEST_BASE="+filepath.ToSlash(dir), "SCENARIO="+tc.scenario)
 			cmd.Stdin = strings.NewReader(mocks + start)
 			out, err := cmd.CombinedOutput()
-			if (err != nil) != (tc.scenario == "cleanup-failed") {
-				t.Fatalf("start: %v: %s", err, out)
+			code := 0
+			if err != nil {
+				failure, ok := err.(*exec.ExitError)
+				if !ok {
+					t.Fatalf("start: %v: %s", err, out)
+				}
+				code = failure.ExitCode()
+			}
+			if code != tc.code {
+				t.Fatalf("start: code %d, want %d: %s", code, tc.code, out)
 			}
 			got, err := os.ReadFile(filepath.Join(dir, "trace"))
 			if err != nil || string(got) != tc.trace {
@@ -587,6 +638,112 @@ sleep() { wait "$child"; }
 				if _, err := os.Stat(filepath.Join(dir, "rules-owned")); err != nil {
 					t.Fatal("ownership was lost after failed cleanup:", err)
 				}
+			}
+			ticks, err := os.ReadFile(filepath.Join(dir, "ticks"))
+			if err != nil && !os.IsNotExist(err) || strings.Count(string(ticks), "\n") != tc.ticks {
+				t.Fatalf("wait ticks = %q, want %d one-second waits: %v", ticks, tc.ticks, err)
+			}
+		})
+	}
+}
+
+func TestPermanentRulesUpExitCodesInShell(t *testing.T) {
+	shell := os.Getenv("UNBLOCK_TEST_SH")
+	if shell == "" {
+		shell, _ = exec.LookPath("sh")
+	}
+	if shell == "" {
+		t.Skip("POSIX shell unavailable")
+	}
+	for _, tc := range []struct {
+		scenario string
+		firewall probe.FirewallType
+		code     int
+	}{
+		{"rp-filter-write-fails", probe.FirewallIptables, 0},
+		{"policy-conflict", probe.FirewallIptables, 71},
+		{"table-conflict", probe.FirewallIptables, 71},
+		{"chain-exists", probe.FirewallIptables, 72},
+		{"missing-tun", probe.FirewallIptables, 73},
+		{"route-failed", probe.FirewallIptables, 74},
+		{"rule-failed", probe.FirewallIptables, 74},
+		{"iptables-failed", probe.FirewallIptables, 75},
+		{"nftables-failed", probe.FirewallNftables, 76},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			dir := t.TempDir()
+			p := &probe.DevicePassport{
+				Host: "192.168.31.1", OSType: probe.OSMiWiFiStock,
+				Firewall: tc.firewall, HasTun: true, HasTProxy: true, HasIP: true,
+			}
+			n := drivers.Network{Upstream: netip.MustParseAddr("198.51.100.4"), Port: 7893}
+			plan, err := drivers.RenderPermanent("miwifi", filepath.ToSlash(dir), "miwifi_uci", p, n, artifacts.PersistentRaw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, data := range map[string]string{"permanent.json": "{}", "rules-down.sh": "#!/bin/sh\nexit 1\n"} {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.scenario != "missing-tun" {
+				if err := os.Mkdir(filepath.Join(dir, "tun"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A directory passes -w on the fixture but cannot be opened for writing.
+			if err := os.Mkdir(filepath.Join(dir, "rp_filter"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			start := strings.NewReplacer(
+				"/sys/class/net/unblock0", "\"$BASE/tun\"",
+				"/proc/sys/net/ipv4/conf/unblock0/rp_filter", "\"$BASE/rp_filter\"",
+			).Replace(plan.Files["rules-up.sh"])
+			mocks := `
+ip() {
+    case "$*" in
+        '-4 rule show') if [ "$SCENARIO" = policy-conflict ]; then echo '11089: from all lookup 100'; fi ;;
+        '-4 route show table all') if [ "$SCENARIO" = table-conflict ]; then echo 'default dev tun9 table 100'; fi ;;
+        '-4 route add '*) [ "$SCENARIO" != route-failed ] ;;
+        '-4 rule add '*) [ "$SCENARIO" != rule-failed ] ;;
+        *) return 1 ;;
+    esac
+}
+iptables() {
+    case "$*" in
+        '-w 2 -t mangle -S UNBLOCK') [ "$SCENARIO" = chain-exists ] ;;
+        '-w 2 -t nat -I PREROUTING '*REDIRECT*) [ "$SCENARIO" != iptables-failed ] ;;
+        *) return 0 ;;
+    esac
+}
+nft() {
+    case "$*" in
+        '-f -') cat >/dev/null ;;
+    esac
+    return 1
+}
+sleep() { printf 'tick\n'; }
+`
+			cmd := exec.Command(shell)
+			cmd.Env = append(os.Environ(), "SCENARIO="+tc.scenario)
+			cmd.Stdin = strings.NewReader(mocks + start)
+			out, err := cmd.CombinedOutput()
+			code := 0
+			if err != nil {
+				failure, ok := err.(*exec.ExitError)
+				if !ok {
+					t.Fatalf("rules-up.sh: %v: %s", err, out)
+				}
+				code = failure.ExitCode()
+			}
+			if code != tc.code {
+				t.Fatalf("rules-up.sh code = %d, want %d: %s", code, tc.code, out)
+			}
+			if tc.scenario == "rp-filter-write-fails" && len(out) != 0 {
+				t.Fatalf("rp_filter error leaked output: %s", out)
+			}
+			if tc.scenario == "missing-tun" && strings.Count(string(out), "tick\n") != 10 {
+				t.Fatalf("TUN wait did not run for 10 steps: %q", out)
 			}
 		})
 	}
