@@ -1,6 +1,7 @@
 name: Проверка роутера
 description: Отчёт о совместимости модели или прошивки
 title: "[Роутер] "
+labels: [router-compat]
 body:
   - type: input
     id: device
@@ -43,3 +44,4 @@ body:
     id: observations
     attributes:
       label: Измерения и состояние после отката
+      description: Укажите доступность SSH и обычного интернета до теста и после таймера.

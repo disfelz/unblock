@@ -28,8 +28,8 @@ jobs:
       - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
       - run: wails build -platform windows/amd64 -webview2 error
       - run: go build -o build/bin/unblock-cli.exe ./cmd/unblock-cli
-      - name: Package Windows binaries
-        run: Compress-Archive -LiteralPath build/bin/UNBLOCK.exe,build/bin/unblock-cli.exe -DestinationPath UNBLOCK-windows-amd64.zip
+      - name: Package Windows binaries and documentation
+        run: Compress-Archive -LiteralPath build/bin/UNBLOCK.exe,build/bin/unblock-cli.exe,LICENSE,README.md -DestinationPath UNBLOCK-windows-amd64.zip
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-windows-amd64
