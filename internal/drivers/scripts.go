@@ -416,6 +416,7 @@ if [ -f /etc/crontabs/root ]; then
         cp -p /etc/crontabs/root "$BASE/cron.tmp"
         printf '\n%s\n' "$entry" >> "$BASE/cron.tmp"
         mv -f "$BASE/cron.tmp" /etc/crontabs/root
+        /etc/init.d/cron restart 2>/dev/null || killall -HUP crond 2>/dev/null || :
     fi
 fi
 `
@@ -427,6 +428,7 @@ fi
 if [ -f /etc/crontabs/root ] && grep -Fq '# unblock-autostart' /etc/crontabs/root; then
     grep -Fv '# unblock-autostart' /etc/crontabs/root > /tmp/unblock-cron.tmp || :
     mv -f /tmp/unblock-cron.tmp /etc/crontabs/root
+    /etc/init.d/cron restart 2>/dev/null || killall -HUP crond 2>/dev/null || :
 fi
 `
 	case "openwrt_procd":

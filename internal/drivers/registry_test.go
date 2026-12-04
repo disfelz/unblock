@@ -425,6 +425,15 @@ func TestUniversalDriversAndPolicyTUNPlans(t *testing.T) {
 			if !plan.Permanent || plan.Mechanism != tc.mechanism || plan.LANInterface != tc.iface {
 				t.Fatalf("unexpected permanent plan: %+v", plan)
 			}
+			if tc.autostart == "miwifi_uci" {
+				const reloadCron = "/etc/init.d/cron restart 2>/dev/null || killall -HUP crond 2>/dev/null || :"
+				if !strings.Contains(plan.Files["enable-autostart.sh"], "mv -f \"$BASE/cron.tmp\" /etc/crontabs/root\n        "+reloadCron+"\n    fi") {
+					t.Error("enable must reload cron only after replacing the crontab")
+				}
+				if !strings.Contains(plan.Files["uninstall.sh"], "mv -f /tmp/unblock-cron.tmp /etc/crontabs/root\n    "+reloadCron+"\nfi") {
+					t.Error("uninstall must reload cron only after replacing the crontab")
+				}
+			}
 			if tc.mechanism == "tun_iptables" {
 				up := plan.Files["rules-up.sh"]
 				for _, tok := range []string{"default dev unblock0 table 100", "FORWARD -i " + tc.iface + " -o unblock0", "REDIRECT --to-ports 7894", "rp_filter"} {
