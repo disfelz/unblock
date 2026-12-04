@@ -1,0 +1,29 @@
+name: Ошибка
+description: Воспроизводимая ошибка CLI или интерфейса
+title: "[Ошибка] "
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: Версия UNBLOCK, ОС и прошивка роутера
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Шаги воспроизведения
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемый результат
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Фактический результат и обезличенная ошибка
+      description: Удалите данные подключения, внешние адреса и идентификаторы.
+    validations:
+      required: true

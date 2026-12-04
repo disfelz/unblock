@@ -1,0 +1,56 @@
+name: Build UNBLOCK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            cli: unblock-cli
+            gui: UNBLOCK
+            flags: '-tags webkit2_41'
+          - os: windows-latest
+            cli: unblock-cli.exe
+            gui: UNBLOCK.exe
+            flags: '-platform windows/amd64 -webview2 error'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version: '1.26'
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install Linux GUI dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+      - run: go mod download
+      - run: go mod verify
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+      - name: Build GUI and frontend
+        run: wails build ${{ matrix.flags }}
+      - run: go build -o build/bin/${{ matrix.cli }} ./cmd/unblock-cli
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: unblock-${{ runner.os }}-amd64
+          if-no-files-found: error
+          path: |
+            build/bin/${{ matrix.gui }}
+            build/bin/${{ matrix.cli }}

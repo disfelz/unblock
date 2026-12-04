@@ -1,0 +1,96 @@
+name: Release UNBLOCK
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version: '1.26'
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: go mod download
+      - run: go mod verify
+      - run: go test -count=1 ./...
+      - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
+      - run: wails build -platform windows/amd64 -webview2 error
+      - run: go build -o build/bin/unblock-cli.exe ./cmd/unblock-cli
+      - name: Package Windows binaries
+        run: Compress-Archive -LiteralPath build/bin/UNBLOCK.exe,build/bin/unblock-cli.exe -DestinationPath UNBLOCK-windows-amd64.zip
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-windows-amd64
+          path: UNBLOCK-windows-amd64.zip
+          if-no-files-found: error
+
+  cli:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        goos: [linux, darwin]
+        goarch: [amd64, arm64]
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+      CGO_ENABLED: '0'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version: '1.26'
+      - name: Build and package CLI
+        shell: bash
+        run: |
+          go build -trimpath -o staging/unblock-cli ./cmd/unblock-cli
+          tar -czf "unblock-cli-${GOOS}-${GOARCH}.tar.gz" -C staging unblock-cli
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: unblock-cli-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, cli]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: release-*
+          path: release
+          merge-multiple: true
+      - name: Generate SHA-256 checksums
+        working-directory: release
+        run: |
+          sha256sum UNBLOCK-windows-amd64.zip \
+            unblock-cli-linux-amd64.tar.gz unblock-cli-linux-arm64.tar.gz \
+            unblock-cli-darwin-amd64.tar.gz unblock-cli-darwin-arm64.tar.gz > SHA256SUMS.txt
+      - name: Publish GitHub release
+        working-directory: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          flags=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create --verify-tag --generate-notes "${flags[@]}" -- "$RELEASE_TAG" ./*.zip ./*.tar.gz SHA256SUMS.txt

@@ -1,0 +1,199 @@
+export interface Connection {
+  host: string
+  port: number
+  username: string
+  password: string
+  fingerprint: string
+  legacyRSA: boolean
+}
+
+export interface DevicePassport {
+  host: string
+  os_type: string
+  model: string
+  firmware_version: string
+  kernel_version: string
+  kernel_arch: string
+  userspace_arch: string
+  is_root: boolean
+  lan_interface: string
+  firewall: string
+  persistent_dir: string
+  persistent_free_mb: number
+  tmp_free_mb: number
+  total_ram_mb: number
+  has_tun: boolean
+  has_tproxy: boolean
+  has_ip: boolean
+  has_nohup: boolean
+  curl_protocols?: string[]
+  dns_listen_addr?: string
+  offload_modules?: string[]
+  permanent_installed: boolean
+  pilot_blockers?: string[]
+  has_nfqueue: boolean
+  preparation_available: boolean
+  warnings?: string[]
+}
+
+export interface RequirementCheck {
+  id: string
+  title: string
+  status: 'pass' | 'warn' | 'fail'
+  detail: string
+  blocking: boolean
+}
+
+export interface CompatReport {
+  supported: boolean
+  can_persist: boolean
+  tier: 'full' | 'pilot_only' | 'unsupported'
+  summary: string
+  driver_name: string
+  mechanism: string
+  storage_strategy?: StorageStrategy
+  lan_interface: string
+  checks: RequirementCheck[]
+  blockers?: string[]
+  warnings?: string[]
+}
+
+export interface InspectionResult {
+  passport?: DevicePassport
+  compat: CompatReport
+  host_key_changed?: HostKeyChange
+}
+
+export interface DomainUpdateResult {
+  domains: string[]
+  added: number
+  duplicates: number
+  invalid?: string[]
+  total: number
+  cancelled?: boolean
+}
+
+export type RoutingMode = 'selective' | 'global'
+export type RoutePreset = 'blocked-only' | 'ru-direct' | 'global'
+export type StorageStrategy = 'persistent_raw' | 'persistent_gz_to_tmp' | 'tmp_pilot_only'
+
+export interface ApplyResult {
+  status: 'pilot_active' | 'pilot_clean' | 'cleanup_unconfirmed'
+  pilot_ip: string
+  cleanup?: RollbackResult
+  cleanup_error?: string
+  client_check?: {
+    before: ClientMeasurement
+    during: ClientMeasurement
+    egress_changed: boolean | null
+  }
+  storage_strategy: StorageStrategy
+  remote_dir: string
+  backup_dir: string
+  watchdog_seconds: number
+  expires_at: string
+  health: {
+    service_running: boolean
+    dns_ok: boolean | null
+    direct_https_ok: boolean | null
+    tunnel_https_ok: boolean | null
+    tunnel_dns_ok: boolean | null
+    failure_hints?: string[]
+    sanitized_log_tail?: string
+    probe_codes?: Record<string, string>
+  }
+  warnings?: string[]
+}
+
+export interface PermanentResult {
+  installed: boolean
+  remote_dir: string
+  autostart_mode: string
+  storage_strategy: StorageStrategy
+  mechanism: string
+  lan_interface: string
+  backup_dir?: string
+  health: ApplyResult['health']
+}
+
+export interface WizardResult {
+  status: 'installed_permanent' | 'pilot_passed' | 'pilot_failed' | 'unsupported' | 'host_key_changed'
+  summary: string
+  passport?: DevicePassport
+  compat: CompatReport
+  pilot?: ApplyResult
+  permanent?: PermanentResult
+  host_key_changed?: HostKeyChange
+}
+
+interface ClientMeasurement {
+  dns_ok: boolean
+  https_ok: boolean
+  masked_ipv4?: string
+}
+
+export interface RollbackResult {
+  status: 'rolled_back' | 'orphan_route_removed' | 'already_clear' | 'uninstalled'
+  clean: boolean
+}
+
+export interface ProgressEvent {
+  stage: string
+  message: string
+  percent: number
+  failure_hints?: string[]
+  sanitized_log_tail?: string
+}
+
+export interface HostKeyChange {
+  host: string
+  old_fingerprint: string
+  new_fingerprint: string
+}
+
+export interface OptionalOverrides {
+  host: string
+  port: number
+  username: string
+  mode: RoutingMode
+  preset: string
+  domains?: string[]
+  pilot_ip: string
+  upstream_ip: string
+  wireguard: boolean
+  install_permanent: boolean
+  fingerprint: string
+  legacy_rsa: boolean
+  trust?: HostKeyChange
+}
+
+export interface Bridge {
+  DetectLocalClientIP(host: string): Promise<string>
+  Discover(): Promise<{ ip: string; ssh_open: boolean }[]>
+  GetDomains(): Promise<string[]>
+  AddDomains(raw: string): Promise<DomainUpdateResult>
+  ReplaceDomains(raw: string): Promise<DomainUpdateResult>
+  RemoveDomain(domain: string): Promise<string[]>
+  ResetDomains(): Promise<string[]>
+  ImportDomainsFile(replace: boolean): Promise<DomainUpdateResult>
+  InspectRouter(connection: Connection, trust?: HostKeyChange | null): Promise<InspectionResult>
+  ProbeRouter(connection: Connection): Promise<DevicePassport>
+  RollbackRouter(connection: Connection): Promise<RollbackResult>
+  UninstallRouter(connection: Connection, trust?: HostKeyChange | null): Promise<RollbackResult>
+  RunWizard(password: string, profile: string, options: OptionalOverrides): Promise<WizardResult>
+  RunAutoSetup(password: string, profile: string, options: OptionalOverrides): Promise<{
+    pilot?: ApplyResult; host_key_changed?: HostKeyChange
+  }>
+  FinishAutoSetup(): Promise<void>
+  Cancel(): Promise<void>
+}
+
+declare global {
+  interface Window {
+    go?: { app?: { App?: Bridge } }
+    runtime?: {
+      EventsOn(name: string, callback: (event: ProgressEvent) => void): void
+      EventsOff(name: string): void
+    }
+  }
+}

@@ -1,0 +1,22 @@
+# Build artifacts & binaries
+bin/
+dist/
+build/bin/
+build/*.stderr
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Frontend dependencies & build
+frontend/node_modules/
+frontend/dist/
+frontend/package.json.md5
+
+# Runtime data, backups, cache & secrets
+backups/
+cache/
+.env
+known_routers.json
+.DS_Store
+Thumbs.db

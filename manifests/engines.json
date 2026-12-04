@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "default_engine": "sing-box",
+  "engines": {
+    "sing-box": {
+      "version": "1.12.25",
+      "min_flash_mb": 12,
+      "min_ram_mb": 64,
+      "artifacts": {
+        "linux/arm64": {
+          "binary_in_archive": "sing-box-1.12.25-linux-arm64/sing-box",
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.12.25/sing-box-1.12.25-linux-arm64.tar.gz",
+          "sha256": "719b76196c8b31efa636b2d8f669e314547e0da0a5ab38a75e1882d307bbd154"
+        },
+        "linux/armv7": {
+          "binary_in_archive": "sing-box-1.12.25-linux-armv7/sing-box",
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.12.25/sing-box-1.12.25-linux-armv7.tar.gz",
+          "sha256": "9eedd8eb2d3ea66a48794359d1cc1e32ce618b6e1b105c9cd314da6408c9fc87"
+        },
+        "linux/mipsle": {
+          "binary_in_archive": "sing-box-1.12.25-linux-mipsle-softfloat/sing-box",
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.12.25/sing-box-1.12.25-linux-mipsle-softfloat.tar.gz",
+          "sha256": "5d6f6bb563ffea13f253acc9fa1fad51f940c80102343aa72639f2a28771bef7"
+        },
+        "linux/mips": {
+          "binary_in_archive": "sing-box-1.12.25-linux-mips-softfloat/sing-box",
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.12.25/sing-box-1.12.25-linux-mips-softfloat.tar.gz",
+          "sha256": "a7a649481ccf3d9e8a8ddea02346c0e817ed098b70db7f8ef3f0d1f601a7d167"
+        },
+        "linux/amd64": {
+          "binary_in_archive": "sing-box-1.12.25-linux-amd64/sing-box",
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.12.25/sing-box-1.12.25-linux-amd64.tar.gz",
+          "sha256": "a1ec76e2b6b139eb747a1b1ebee7d14b8d4be5a833596cad8070a31ef960301f"
+        }
+      }
+    }
+  }
+}

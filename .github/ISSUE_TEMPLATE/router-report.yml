@@ -1,0 +1,45 @@
+name: Проверка роутера
+description: Отчёт о совместимости модели или прошивки
+title: "[Роутер] "
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Модель, аппаратная ревизия и прошивка
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия UNBLOCK и ОС тестового ПК
+    validations:
+      required: true
+  - type: dropdown
+    id: stage
+    attributes:
+      label: Последний этап проверки
+      options:
+        - Диагностика по SSH
+        - 60-секундный пилот и откат
+        - Постоянная установка
+    validations:
+      required: true
+  - type: textarea
+    id: passport
+    attributes:
+      label: Обезличенный JSON от unblock-cli check
+      description: Удалите пароли, ключи, профили, внешние адреса, MAC, идентификаторы и домашние пути.
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: reboot
+    attributes:
+      label: Поведение после перезагрузки
+      description: Укажите состояние SSH, интернета и UNBLOCK либо напишите «Не проверялось».
+    validations:
+      required: true
+  - type: textarea
+    id: observations
+    attributes:
+      label: Измерения и состояние после отката
