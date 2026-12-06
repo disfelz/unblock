@@ -930,8 +930,14 @@ iptables() {
         '-w 2 -t mangle -X UNBLOCK') rm chain; echo firewall-down >> trace ;;
         '-w 2 -t mangle -I PREROUTING '*) echo firewall-up >> trace ;;
         '-w 2 -t mangle -C PREROUTING '*'-j UNBLOCK') if [ ! -f chain ]; then return 2; else return 1; fi ;;
-        '-w 2 -t mangle -I FORWARD '*'-j TCPMSS '*) : > tcpmss ;;
-        '-w 2 -t mangle -C FORWARD '*'-j TCPMSS '*) [ -f tcpmss ] || return 2 ;;
+        '-w 2 -t mangle -I FORWARD '*'-j TCPMSS '*)
+            : > tcpmss-supported
+            : > tcpmss ;;
+        '-w 2 -t mangle -C FORWARD '*'-j TCPMSS '*)
+            # An unavailable target is an error. A supported rule that was
+            # just deleted is simply absent and must return 1.
+            [ -f tcpmss-supported ] || return 2
+            [ -f tcpmss ] ;;
         '-w 2 -t mangle -D FORWARD '*'-j TCPMSS '*) rm tcpmss ;;
         '-w 2 -t mangle -S FORWARD')
             if [ -f tcpmss ]; then
