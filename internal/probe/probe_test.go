@@ -94,6 +94,36 @@ func TestParseExistingStorage(t *testing.T) {
 	}
 }
 
+func TestIpsetSelectivePassport(t *testing.T) {
+	const capabilities = "===HAS_IP===\n1\n===HAS_IPSET===\n1\n===HAS_XT_SET===\n1\n===HAS_DNSMASQ_IPSET===\n1\n===DNSMASQ_CONF_DIR===\n/tmp/dnsmasq.d\n"
+	for _, tc := range []struct {
+		name, from, to string
+		want           bool
+	}{
+		{"complete", "", "", true},
+		{"missing-ipset", "===HAS_IPSET===\n1", "===HAS_IPSET===\n0", false},
+		{"missing-xt-set", "===HAS_XT_SET===\n1", "===HAS_XT_SET===\n0", false},
+		{"no-ipset-in-dnsmasq", "===HAS_DNSMASQ_IPSET===\n1", "===HAS_DNSMASQ_IPSET===\n0", false},
+		{"directory-traversal", "/tmp/dnsmasq.d", "/tmp/../etc/dnsmasq.d", false},
+		{"ambiguous-directory", "/tmp/dnsmasq.d", "/tmp/dnsmasq.d\n/etc/other", false},
+		{"not-policy-tun", "===HAS_IP===\n1", "===HAS_IP===\n0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := strings.Replace(xiaomi, "===END===", capabilities+"===END===", 1)
+			if tc.from != "" {
+				raw = strings.Replace(raw, tc.from, tc.to, 1)
+			}
+			p, err := Parse("192.168.31.1", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.SupportsIpsetSelective() != tc.want {
+				t.Fatalf("unexpected capabilities: %+v", p)
+			}
+		})
+	}
+}
+
 func TestELFEncodingsAndConflicts(t *testing.T) {
 	const arm64 = "7f454c460201010000000000000000000200b700"
 	const arm32 = "7f454c4601010100000000000000000002002800"

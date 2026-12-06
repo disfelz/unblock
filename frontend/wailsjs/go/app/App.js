@@ -14,6 +14,10 @@ export function Cancel() {
   return window['go']['app']['App']['Cancel']();
 }
 
+export function DefaultDomainPreset() {
+  return window['go']['app']['App']['DefaultDomainPreset']();
+}
+
 export function DetectLocalClientIP(arg1) {
   return window['go']['app']['App']['DetectLocalClientIP'](arg1);
 }
@@ -36,6 +40,10 @@ export function ImportDomainsFile(arg1) {
 
 export function InspectRouter(arg1, arg2) {
   return window['go']['app']['App']['InspectRouter'](arg1, arg2);
+}
+
+export function LoadInstalledDomains(arg1) {
+  return window['go']['app']['App']['LoadInstalledDomains'](arg1);
 }
 
 export function LocalGateway() {
@@ -76,4 +84,8 @@ export function RunWizard(arg1, arg2, arg3) {
 
 export function UninstallRouter(arg1, arg2) {
   return window['go']['app']['App']['UninstallRouter'](arg1, arg2);
+}
+
+export function UpdateRouterDomains(arg1) {
+  return window['go']['app']['App']['UpdateRouterDomains'](arg1);
 }

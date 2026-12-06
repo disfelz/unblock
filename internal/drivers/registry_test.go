@@ -757,3 +757,257 @@ sleep() { printf 'tick\n'; }
 		})
 	}
 }
+
+func TestIpsetPermanentPlan(t *testing.T) {
+	p := &probe.DevicePassport{
+		Host: "192.168.31.1", OSType: probe.OSMiWiFiStock, Firewall: probe.FirewallIptables,
+		HasIP: true, HasTun: true, HasIpset: true, HasXtSet: true, HasDnsmasqIpset: true,
+		DnsmasqConfDir: "/tmp/dnsmasq.d",
+	}
+	n := drivers.Network{
+		Upstream: netip.MustParseAddr("198.51.100.4"), Port: 7893, UseIpset: true,
+		DnsmasqConfDir: p.DnsmasqConfDir, Domains: []string{" *.Example.org. ", "example.org", "t.me"},
+		StaticCIDRs: []string{"198.51.100.8/28", "198.51.100.0/28"},
+	}
+	plan, err := drivers.RenderPermanent("miwifi_stock", "/data/unblock", "miwifi_uci", p, n, artifacts.PersistentRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dns := "server=/example.org/127.0.0.1#7894\nipset=/example.org/unblock\nserver=/t.me/127.0.0.1#7894\nipset=/t.me/unblock\n"
+	restore := "create unblock hash:net family inet hashsize 1024 maxelem 65536 timeout 86400 -exist\nadd unblock 198.51.100.0/28 timeout 0 -exist\n"
+	if plan.Files["dnsmasq-unblock.conf"] != dns || plan.Files["ipset-static.restore"] != restore {
+		t.Fatalf("unexpected generated content: %q, %q", plan.Files["dnsmasq-unblock.conf"], plan.Files["ipset-static.restore"])
+	}
+	up, down, start := plan.Files["rules-up.sh"], plan.Files["rules-down.sh"], plan.Files["start.sh"]
+	for _, want := range []string{
+		"ipset restore < \"$BASE/ipset-static.restore\"", "chmod 0644", "/etc/init.d/dnsmasq restart",
+		"-p tcp -m set --match-set unblock dst -j MARK", "-p udp -m set --match-set unblock dst -j MARK",
+		"-t filter -I INPUT -i unblock0 -m comment --comment unblock-lan-v1 -j ACCEPT",
+		"-t mangle -I FORWARD -o unblock0 -p tcp --tcp-flags SYN,RST SYN -m comment --comment unblock-lan-v1 -j TCPMSS --clamp-mss-to-pmtu",
+	} {
+		if !strings.Contains(up, want) {
+			t.Errorf("rules-up.sh missing %q", want)
+		}
+	}
+	for _, want := range []string{"ipset list -n unblock", "$DNSMASQ_CONF_DIR/unblock.conf", "/sys/class/net/unblock0", "read_table100", "11089:"} {
+		if !strings.Contains(start, want) {
+			t.Errorf("start.sh missing %q", want)
+		}
+	}
+	if strings.Contains(up+down+start, "REDIRECT --to-ports 7894") || strings.Contains(up+down, "killall -HUP dnsmasq") {
+		t.Fatal("ipset mode must leave LAN DNS with dnsmasq and reload via its init script")
+	}
+	at := -1
+	for _, want := range []string{"del_ipt filter INPUT -i unblock0", "del_ipt mangle FORWARD -o unblock0",
+		"-t mangle -X UNBLOCK", "rm -f \"$DNS_FILE\"", "/etc/init.d/dnsmasq restart", "ipset destroy unblock"} {
+		next := strings.Index(down, want)
+		if next <= at {
+			t.Fatalf("invalid cleanup order at %q", want)
+		}
+		at = next
+	}
+	if !strings.Contains(plan.Files["stop.sh"], "/etc/init.d/qca-nss-ecm restart") ||
+		!strings.Contains(plan.Files["enable-autostart.sh"], "entry=\"* * * * * /bin/sh") ||
+		!strings.Contains(plan.Files["enable-autostart.sh"], "/etc/init.d/cron restart") ||
+		!strings.Contains(plan.Files["uninstall.sh"], "/etc/init.d/cron restart") {
+		t.Fatal("MiWiFi stop or autostart behavior missing")
+	}
+	shell := os.Getenv("UNBLOCK_TEST_SH")
+	if shell == "" {
+		shell, _ = exec.LookPath("sh")
+	}
+	if shell != "" {
+		for name, body := range plan.Files {
+			if !strings.HasSuffix(name, ".sh") {
+				continue
+			}
+			cmd := exec.Command(shell, "-n")
+			cmd.Stdin = strings.NewReader(body)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Errorf("%s syntax: %v: %s", name, err, out)
+			}
+		}
+	}
+	n.Pilot = netip.MustParseAddr("192.168.31.22")
+	pilot, err := drivers.PilotPlan("miwifi_stock", "/data/unblock", p, n, artifacts.PersistentRaw)
+	if err != nil || strings.Contains(pilot.Files["rules-up.sh"], "--match-set unblock") ||
+		!strings.Contains(pilot.Files["rules-up.sh"], "REDIRECT --to-ports 7894") {
+		t.Fatalf("unexpected pilot plan: %v", err)
+	}
+	n.Domains = []string{"example.org\nconf-file=/etc/passwd"}
+	if _, err := drivers.RenderPermanent("miwifi_stock", "/data/unblock", "miwifi_uci", p, n, artifacts.PersistentRaw); err == nil {
+		t.Fatal("unsafe domain was accepted")
+	}
+}
+
+func TestIpsetLifecycleInShell(t *testing.T) {
+	t.Run("install-and-remove", func(t *testing.T) { testIpsetLifecycleInShell(t, false) })
+	t.Run("cold-boot-after-reboot", func(t *testing.T) { testIpsetLifecycleInShell(t, true) })
+}
+
+func testIpsetLifecycleInShell(t *testing.T, coldBoot bool) {
+	shell := os.Getenv("UNBLOCK_TEST_SH")
+	if shell == "" {
+		shell, _ = exec.LookPath("sh")
+	}
+	if shell == "" {
+		t.Skip("POSIX shell unavailable")
+	}
+	dir := t.TempDir()
+	base := filepath.ToSlash(dir)
+	p := &probe.DevicePassport{
+		Host: "192.168.31.1", OSType: probe.OSMiWiFiStock, Firewall: probe.FirewallIptables,
+		HasIP: true, HasTun: true, HasIpset: true, HasXtSet: true, HasDnsmasqIpset: true,
+		DnsmasqConfDir: "/tmp/dnsmasq.d",
+	}
+	n := drivers.Network{
+		Upstream: netip.MustParseAddr("198.51.100.4"), Port: 7893, UseIpset: true,
+		DnsmasqConfDir: p.DnsmasqConfDir, Domains: []string{"example.org"},
+	}
+	plan, err := drivers.RenderPermanent("miwifi_stock", base, "miwifi_uci", p, n, artifacts.PersistentRaw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, "dns"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if !coldBoot {
+		if err := os.Mkdir(filepath.Join(dir, "tun"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace := strings.NewReplacer(
+		"/tmp/dnsmasq.d", base+"/dns", "/sys/class/net/unblock0", "\"$BASE/tun\"",
+		"/proc/sys/net/ipv4/conf/unblock0/rp_filter", "\"$BASE/rp_filter\"",
+		"/proc/sys/kernel/random/boot_id", "\"$BASE/boot_id\"",
+		"/etc/init.d/dnsmasq", "\"$BASE/dnsmasq-init\"",
+		"\"$BASE/rules-down.sh\"", "( . \"$BASE/rules-down.sh\" )",
+		"\"$BASE/rules-up.sh\"", "( . \"$BASE/rules-up.sh\" )",
+		"/tmp/unblock-start.lock", "\"$BASE/start.lock\"",
+		"detach \"$RUN_BIN\"", "\"$RUN_BIN\"",
+	)
+	for name, body := range map[string]string{
+		"rules-up.sh": replace.Replace(plan.Files["rules-up.sh"]), "rules-down.sh": replace.Replace(plan.Files["rules-down.sh"]),
+		"dnsmasq-unblock.conf": plan.Files["dnsmasq-unblock.conf"], "ipset-static.restore": plan.Files["ipset-static.restore"],
+		"permanent.json": "{}", "boot_id": "test-boot\n",
+		"dnsmasq-init": "#!/bin/sh\n[ \"$1\" = restart ] && [ ! -e fail-dns-restart ] || exit 1\nif [ -f dns/unblock.conf ]; then echo dns-add; else echo dns-remove; fi >> trace\n",
+		"start.sh":     replace.Replace(plan.Files["start.sh"]),
+		"check.sh":     "#!/bin/sh\necho check >> trace\n",
+		"sing-box":     "#!/bin/sh\n[ \"$1\" = run ] || exit 1\nmkdir tun && echo engine >> trace && touch engine-ready\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cmd := exec.Command(shell)
+	cmd.Dir = dir
+	if coldBoot {
+		cmd.Env = append(os.Environ(), "UNBLOCK_FIXTURE_COLD_BOOT=1")
+	}
+	cmd.Stdin = strings.NewReader(`
+set -eu
+ip() {
+    case "$*" in
+        '-4 rule show') if [ -f routing-rule ]; then echo '11089: from all fwmark 0x1000000/0x1000000 lookup 100'; fi ;;
+        '-4 route show table all'|'-4 route show table 100')
+            if [ -f routing-table ]; then
+                echo 'default dev unblock0 table 100'
+            elif [ "$*" = '-4 route show table 100' ]; then
+                return 2
+            fi ;;
+        '-4 route add '*) : > routing-table ;;
+        '-4 rule add '*) : > routing-rule ;;
+        '-4 route del '*) rm routing-table ;;
+        '-4 rule del '*) rm routing-rule ;;
+        *) return 1 ;;
+    esac
+}
+iptables() {
+    case "$*" in
+        '-w 2 -t mangle -S UNBLOCK') [ -f chain ] ;;
+        '-w 2 -t mangle -S') if [ -f chain ]; then echo '-N UNBLOCK'; fi ;;
+        '-w 2 -t mangle -N UNBLOCK') : > chain ;;
+        '-w 2 -t mangle -X UNBLOCK') rm chain; echo firewall-down >> trace ;;
+        '-w 2 -t mangle -I PREROUTING '*) echo firewall-up >> trace ;;
+        '-w 2 -t mangle -C PREROUTING '*'-j UNBLOCK') if [ ! -f chain ]; then return 2; else return 1; fi ;;
+        '-w 2 -t mangle -I FORWARD '*'-j TCPMSS '*) : > tcpmss ;;
+        '-w 2 -t mangle -C FORWARD '*'-j TCPMSS '*) [ -f tcpmss ] || return 2 ;;
+        '-w 2 -t mangle -D FORWARD '*'-j TCPMSS '*) rm tcpmss ;;
+        '-w 2 -t mangle -S FORWARD')
+            if [ -f tcpmss ]; then
+                printf '%s\n' '-A FORWARD -o unblock0 -p tcp --tcp-flags SYN,RST SYN -m comment --comment "unblock-lan-v1" -j TCPMSS --clamp-mss-to-pmtu'
+            fi ;;
+        '-w 2 -t '*'-C '*) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+ipset() {
+    case "$*" in
+        'create unblock '*) [ ! -e set ] || return 1; : > set ;;
+        'restore') [ -f set ]; grep -q '^create unblock .* timeout 86400 -exist$'; echo restore >> trace ;;
+        'destroy unblock')
+            [ ! -e chain ] && [ ! -e dns/unblock.conf ] || return 1
+            rm set; echo ipset-destroy >> trace ;;
+        'list -n') if [ -f set ]; then echo unblock; fi ;;
+        'list -n unblock') [ -f set ] ;;
+        *) return 1 ;;
+    esac
+}
+dnsmasq() { [ "$1" = --test ]; }
+flock() { return 0; }
+kill() { [ "$1" = -0 ]; }
+sleep() { wait "$child"; }
+readlink() {
+    case "$1" in
+        /proc/424242/exe) return 1 ;;
+        /proc/*/exe) [ -f engine-ready ] && printf '%s\n' "$RUN_BIN" ;;
+        *) command readlink "$@" ;;
+    esac
+}
+seed_stale_installation() {
+    printf '424242\n' > sing-box.pid
+    for marker in rules-owned route-owned rule-owned chain-owned dnsmasq-owned ipset-owned; do
+        printf 'old-boot\n' > "$marker"
+    done
+}
+if [ "${UNBLOCK_FIXTURE_COLD_BOOT:-}" = 1 ]; then
+    seed_stale_installation
+    ( . ./rules-down.sh )
+    for marker in rules-owned route-owned rule-owned chain-owned dnsmasq-owned ipset-owned; do
+        test ! -e "$marker"
+    done
+    seed_stale_installation
+    ( . ./start.sh )
+    test -f engine-ready && test -f chain && test -f routing-rule && test -f routing-table && test -f set
+    cmp -s dnsmasq-unblock.conf dns/unblock.conf
+    exit 0
+fi
+( . ./rules-up.sh )
+cmp -s dnsmasq-unblock.conf dns/unblock.conf
+: > fail-dns-restart
+if ( . ./rules-down.sh ); then exit 92; else test "$?" -eq 78; fi
+test ! -e tcpmss && test -f set && test -f dnsmasq-owned
+cmp -s dnsmasq-unblock.conf dns/unblock.conf
+rm fail-dns-restart
+( . ./rules-down.sh )
+test ! -e tcpmss && test ! -e set && test ! -e dns/unblock.conf && test ! -e rules-owned
+: > set
+if ( . ./rules-up.sh ); then exit 90; else test "$?" -eq 77; fi
+test -f set && test ! -e ipset-owned && test ! -e rules-owned
+rm set
+echo foreign > dns/unblock.conf
+if ( . ./rules-up.sh ); then exit 91; else test "$?" -eq 78; fi
+test "$(cat dns/unblock.conf)" = foreign && test ! -e set && test ! -e rules-owned
+`)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ipset lifecycle: %v: %s", err, out)
+	}
+	trace, err := os.ReadFile(filepath.Join(dir, "trace"))
+	want := "restore\nfirewall-up\ndns-add\nfirewall-down\ndns-remove\nipset-destroy\n"
+	if coldBoot {
+		want = "check\nengine\nrestore\nfirewall-up\ndns-add\n"
+	}
+	if err != nil || string(trace) != want {
+		t.Fatalf("lifecycle ordering: %q, want %q: %v", trace, want, err)
+	}
+}

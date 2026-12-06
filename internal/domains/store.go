@@ -77,6 +77,29 @@ func ValidDomain(s string) bool {
 	return true
 }
 
+// NormalizeSuffixes validates routing suffixes and preserves their first-seen order.
+func NormalizeSuffixes(values []string) ([]string, error) {
+	seen := make(map[string]struct{}, min(len(values), MaxDomains))
+	suffixes := make([]string, 0, min(len(values), MaxDomains))
+	for _, value := range values {
+		domain := strings.ToLower(strings.Trim(strings.TrimPrefix(strings.TrimSpace(value), "*."), "."))
+		if !ValidDomain(domain) {
+			return nil, fmt.Errorf("список содержит недопустимый домен")
+		}
+		if _, ok := seen[domain]; !ok {
+			seen[domain] = struct{}{}
+			suffixes = append(suffixes, domain)
+			if len(suffixes) > MaxDomains {
+				break
+			}
+		}
+	}
+	if len(suffixes) == 0 || len(suffixes) > MaxDomains {
+		return nil, fmt.Errorf("задайте от 1 до %d уникальных доменных суффиксов", MaxDomains)
+	}
+	return suffixes, nil
+}
+
 // ParseText extracts unique normalized domains from newline/comma/space-separated text.
 // Lines starting with '#' and inline '#...' comments are ignored.
 func ParseText(raw string) (valid []string, invalid []string) {

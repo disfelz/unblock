@@ -40,16 +40,21 @@ func (e *Engine) GenerateConfig(p *probe.DevicePassport, req engines.ConfigReque
 		return nil, errors.New("недопустимый порт прокси")
 	}
 
-	rules := []object{
+	entryRules := []object{
 		{"inbound": "verify", "outbound": "proxy"},
 		{"inbound": "dns-in", "action": "hijack-dns"},
-		{"action": "sniff"},
-		{"port": 53, "action": "hijack-dns"},
-		{"protocol": "dns", "action": "hijack-dns"},
-		{"port": 853, "action": "reject"},
+	}
+	directRules := []object{
 		{"ip_cidr": proxy.ip.String() + "/32", "outbound": "direct"},
 		{"ip_is_private": true, "outbound": "direct"},
 	}
+	rules := append(entryRules,
+		object{"action": "sniff"},
+		object{"port": 53, "action": "hijack-dns"},
+		object{"protocol": "dns", "action": "hijack-dns"},
+		object{"port": 853, "action": "reject"},
+	)
+	rules = append(rules, directRules...)
 	final := "proxy"
 	switch req.Mode {
 	case engines.ModeGlobal:
@@ -58,39 +63,31 @@ func (e *Engine) GenerateConfig(p *probe.DevicePassport, req engines.ConfigReque
 		case "", "ru-direct":
 			rules = append(rules, object{"domain_suffix": []string{".ru", ".su", ".xn--p1ai"}, "outbound": "direct"})
 		case "blocked-only":
-			if len(req.DomainSuffixes) == 0 || len(req.DomainSuffixes) > 8192 {
-				return nil, errors.New("задайте от 1 до 8192 доменных суффиксов")
+			suffixes, err := NormalizeDomainSuffixes(req.DomainSuffixes)
+			if err != nil {
+				return nil, err
 			}
-			seen := make(map[string]struct{}, len(req.DomainSuffixes))
-			suffixes := make([]string, 0, len(req.DomainSuffixes))
-			for _, d := range req.DomainSuffixes {
-				d = strings.ToLower(strings.Trim(strings.TrimPrefix(strings.TrimSpace(d), "*."), "."))
-				if !validHost(d) || !strings.Contains(d, ".") {
-					return nil, errors.New("список содержит недопустимый домен")
-				}
-				if _, dup := seen[d]; dup {
-					continue
-				}
-				seen[d] = struct{}{}
-				suffixes = append(suffixes, d)
+			if req.UseIpset && !req.PilotLogging && p.SupportsIpsetSelective() {
+				ipsetRules := append(entryRules, directRules...)
+				return config(p, port, proxy, ipsetRules, "proxy", object{}, false, true)
 			}
 			rules = append(rules, object{"rule_set": "selected", "outbound": "proxy"})
-			if appCIDRs := extraAppCIDRs(suffixes); len(appCIDRs) > 0 {
+			if appCIDRs := ExtraAppCIDRs(suffixes); len(appCIDRs) > 0 {
 				rules = append(rules, object{"ip_cidr": appCIDRs, "outbound": "proxy"})
 			}
 			final = "direct"
 			route := object{"rule_set": []object{{"type": "inline", "tag": "selected", "rules": []object{{"domain_suffix": suffixes}}}}}
-			return config(p, port, proxy, rules, final, route, req.PilotLogging)
+			return config(p, port, proxy, rules, final, route, req.PilotLogging, false)
 		default:
 			return nil, errors.New("неизвестный пресет")
 		}
 	default:
 		return nil, errors.New("неизвестный режим маршрутизации")
 	}
-	return config(p, port, proxy, rules, final, object{}, req.PilotLogging)
+	return config(p, port, proxy, rules, final, object{}, req.PilotLogging, false)
 }
 
-func config(p *probe.DevicePassport, port int, proxy parsedProfile, rules []object, final string, route object, pilotLogging bool) ([]byte, error) {
+func config(p *probe.DevicePassport, port int, proxy parsedProfile, rules []object, final string, route object, pilotLogging, useIpset bool) ([]byte, error) {
 	var inbounds []object
 	autoDetect := false
 
@@ -125,6 +122,10 @@ func config(p *probe.DevicePassport, port int, proxy parsedProfile, rules []obje
 				"listen":      "127.0.0.1",
 				"listen_port": CheckPort,
 			},
+		}
+		if useIpset {
+			inbounds[0]["stack"] = "system"
+			inbounds[1]["listen"] = "127.0.0.1"
 		}
 	case p.PreferPolicyTUN():
 		// Standalone TUN fallback when firewall policy routing is unavailable.

@@ -20,6 +20,11 @@ var excluded = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0
 var excludedTun = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3"}
 
 func Render(driver, base string, p *probe.DevicePassport, n Network, procd bool) (Plan, error) {
+	n.UseIpset = false
+	return render(driver, base, p, n, procd)
+}
+
+func render(driver, base string, p *probe.DevicePassport, n Network, procd bool) (Plan, error) {
 	if n.LANInterface == "" && p != nil && p.LANInterface != "" {
 		n.LANInterface = p.LANInterface
 	}
@@ -185,9 +190,17 @@ func RenderPermanent(driver, base, autostartMode string, p *probe.DevicePassport
 			n.RouterIP = ip
 		}
 	}
-	plan, err := Render(driver, base, p, n, autostartMode == "openwrt_procd")
+	plan, err := render(driver, base, p, n, autostartMode == "openwrt_procd")
 	if err != nil {
 		return Plan{}, err
+	}
+	if n.UseIpset {
+		if plan.Mechanism != "tun_iptables" {
+			return Plan{}, errors.New("выборочный ipset требует Policy-TUN с iptables")
+		}
+		if err := ipsetFiles(&plan, p, n); err != nil {
+			return Plan{}, err
+		}
 	}
 	plan.PilotOnly = false
 	plan.Permanent = true
@@ -201,13 +214,7 @@ func RenderPermanent(driver, base, autostartMode string, p *probe.DevicePassport
 	}
 
 	header := routerScriptHeader + "BASE=" + transport.ShellQuote(base) + "\nRUN_BIN=" + transport.ShellQuote(plan.RuntimeBinaryPath) + "\n"
-	memLimit, gc := "96MiB", 50
-	switch {
-	case p.TotalRAMMB < 256:
-		memLimit, gc = "28MiB", 20
-	case p.TotalRAMMB < 512:
-		memLimit, gc = "48MiB", 25
-	}
+	memLimit, gc := permanentMemorySettings(p.TotalRAMMB)
 	gcEnv := fmt.Sprintf("GOMEMLIMIT=%s GOGC=%d", memLimit, gc)
 
 	unpackSnippet := `
@@ -252,13 +259,13 @@ fi
 reset_rules() {
     # Keep ownership markers on failure so a later retry can finish cleanup.
     "$BASE/rules-down.sh" || return "$?"
-    rm -f "$BASE/rules-owned" "$BASE/route-owned" "$BASE/rule-owned" "$BASE/chain-owned"
+    rm -f "$BASE/rules-owned" "$BASE/route-owned" "$BASE/rule-owned" "$BASE/chain-owned" "$BASE/dnsmasq-owned" "$BASE/ipset-owned"
 }
 
 apply_rules() {
     "$BASE/rules-up.sh" && return 0
     rc=$?
-    case "$rc" in 7[1-6]) return "$rc" ;; *) return 66 ;; esac
+    case "$rc" in 7[1-8]) return "$rc" ;; *) return 66 ;; esac
 }
 
 start_locked() {
@@ -311,10 +318,17 @@ start_locked() {
 [ ! -L /tmp/unblock-start.lock ] || exit 62
 start_locked 9>>/tmp/unblock-start.lock && exit 0
 rc=$?
-case "$rc" in 6[1-6]|7[1-6]) exit "$rc" ;; *) exit 62 ;; esac
+case "$rc" in 6[1-6]|7[1-8]) exit "$rc" ;; *) exit 62 ;; esac
 `
 
-	plan.Files["stop.sh"] = header + permanentLock + transport.WaitForPilotLock + `
+	plan.Files["stop.sh"] = header + permanentLock + transport.WaitForPilotLock
+	if n.UseIpset && autostartMode == "miwifi_uci" {
+		plan.Files["stop.sh"] += `
+restart_ecm=0
+if [ -f "$BASE/ipset-owned" ]; then restart_ecm=1; fi
+`
+	}
+	plan.Files["stop.sh"] += `
 if [ -f "$BASE/rules-owned" ]; then
     "$BASE/rules-down.sh"
 fi
@@ -342,6 +356,13 @@ if [ "${1:-}" = --uninstall ]; then
     rm -f "$BASE/permanent.json"
 fi
 `
+	if n.UseIpset && autostartMode == "miwifi_uci" {
+		plan.Files["stop.sh"] += `
+if [ "$restart_ecm" = 1 ] && [ -x /etc/init.d/qca-nss-ecm ]; then
+    /etc/init.d/qca-nss-ecm restart 2>/dev/null || :
+fi
+`
+	}
 	plan.Files["verify.sh"] = header + "DNS_BIND=" + transport.ShellQuote(p.DNSListenAddr) + "\nROUTER_ADDR=" + transport.ShellQuote(p.Host) + "\n" + strings.ReplaceAll(verifyScript, "$BASE/sing-box", "$RUN_BIN")
 
 	enableScript, disableScript := autostartScripts(autostartMode, base, gcEnv)
@@ -365,6 +386,17 @@ const permanentLock = `
 exec 9>>/tmp/unblock-start.lock
 `
 
+func permanentMemorySettings(ram int) (string, int) {
+	switch {
+	case ram < 256:
+		return "28MiB", 20
+	case ram < 512:
+		return "48MiB", 25
+	default:
+		return "96MiB", 50
+	}
+}
+
 func permanentRulesHealth(mechanism string, n Network) string {
 	var body strings.Builder
 	body.WriteString("rules_healthy() {\n    [ -f \"$BASE/rules-owned\" ] || return 1\n")
@@ -385,7 +417,15 @@ func permanentRulesHealth(mechanism string, n Network) string {
 	case "iptables", "tun_iptables":
 		body.WriteString("    iptables -w 2 -t mangle -S UNBLOCK >/dev/null || return 1\n")
 		fmt.Fprintf(&body, "    iptables -w 2 -t mangle -C PREROUTING -i %s -m comment --comment unblock-lan-v1 -j UNBLOCK || return 1\n", n.Iface())
-		if mechanism == "tun_iptables" && n.RouterIP.Is4() {
+		if n.UseIpset {
+			body.WriteString(`    ipset list -n unblock >/dev/null 2>&1 || return 1
+    [ -f "$BASE/dnsmasq-owned" ] && [ ! -L "$DNS_FILE" ] && cmp -s "$DNS_SOURCE" "$DNS_FILE" || return 1
+    iptables -w 2 -t filter -C INPUT -i unblock0 -m comment --comment unblock-lan-v1 -j ACCEPT || return 1
+`)
+			for _, proto := range []string{"tcp", "udp"} {
+				fmt.Fprintf(&body, "    iptables -w 2 -t mangle -C UNBLOCK %s || return 1\n", tunMarkArgs(proto, true))
+			}
+		} else if mechanism == "tun_iptables" && n.RouterIP.Is4() {
 			for _, proto := range []string{"tcp", "udp"} {
 				fmt.Fprintf(&body, "    iptables -w 2 -t nat -C PREROUTING -i %s -d %s/32 -p %s --dport 53 -m comment --comment unblock-lan-v1 -j REDIRECT --to-ports %d || return 1\n", n.Iface(), n.RouterIP, proto, DNSPort)
 			}
@@ -397,6 +437,9 @@ func permanentRulesHealth(mechanism string, n Network) string {
 		}
 	}
 	body.WriteString("    return 0\n}\n")
+	if n.UseIpset {
+		return ipsetDNSPaths(n.DnsmasqConfDir) + table100Routes + body.String()
+	}
 	return table100Routes + body.String()
 }
 
@@ -682,10 +725,18 @@ func iptablesTun(n Network) (string, string) {
 	bypassArgs := fmt.Sprintf("PREROUTING -i %s %s-m mark --mark 0x01000000/0x01000000 -m comment --comment %s -j ACCEPT", iface, src, tag)
 	fwdOutArgs := fmt.Sprintf("FORWARD -i %s -o %s %s-m mark --mark 0x01000000/0x01000000 -m comment --comment %s -j ACCEPT", iface, tun, src, tag)
 	fwdBackArgs := fmt.Sprintf("FORWARD -i %s -o %s %s-m conntrack --ctstate ESTABLISHED,RELATED -m comment --comment %s -j ACCEPT", tun, iface, dst, tag)
+	tunInput := fmt.Sprintf("INPUT -i %s -m comment --comment %s -j ACCEPT", tun, tag)
+	tunMSS := fmt.Sprintf("FORWARD -o %s -p tcp --tcp-flags SYN,RST SYN -m comment --comment %s -j TCPMSS --clamp-mss-to-pmtu", tun, tag)
 
 	var up strings.Builder
+	if n.UseIpset {
+		up.WriteString(ipsetDNSPaths(n.DnsmasqConfDir))
+	}
 	up.WriteString("if iptables -t mangle -S UNBLOCK >/dev/null 2>&1; then exit 72; fi\n")
 	up.WriteString(policyInstallTun)
+	if n.UseIpset {
+		up.WriteString(ipsetUp)
+	}
 	up.WriteString("iptables -t mangle -N UNBLOCK || exit 75\n: > \"$BASE/chain-owned\"\n")
 	fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -d %s/32 -j RETURN || exit 75\n", n.Upstream)
 	up.WriteString("iptables -t mangle -A UNBLOCK -m addrtype --dst-type LOCAL -j RETURN || exit 75\n")
@@ -693,37 +744,43 @@ func iptablesTun(n Network) (string, string) {
 		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -d %s -j RETURN || exit 75\n", cidr)
 	}
 	for _, proto := range []string{"tcp", "udp"} {
-		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -p %s -j MARK --set-xmark 0x01000000/0x01000000 || exit 75\n", proto)
+		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK %s || exit 75\n", tunMarkArgs(proto, n.UseIpset))
 	}
 	fmt.Fprintf(&up, "iptables -t filter -I %s || exit 75\n", fwdOutArgs)
 	fmt.Fprintf(&up, "iptables -t filter -I %s || exit 75\n", fwdBackArgs)
 	fmt.Fprintf(&up, "iptables -t nat -I %s || exit 75\n", bypassArgs)
-	if n.RouterIP.Is4() {
+	if n.UseIpset {
+		fmt.Fprintf(&up, "iptables -t filter -I %s || exit 75\n", tunInput)
+		fmt.Fprintf(&up, "iptables -t mangle -I %s 2>/dev/null || :\n", tunMSS)
+	} else if n.RouterIP.Is4() {
 		rip := n.RouterIP.String()
 		for _, proto := range []string{"tcp", "udp"} {
 			fmt.Fprintf(&up, "iptables -t filter -I INPUT -i %s %s-d %s/32 -p %s --dport %d -m conntrack --ctstate DNAT -m comment --comment %s -j ACCEPT || exit 75\n", iface, src, rip, proto, DNSPort, tag)
 			fmt.Fprintf(&up, "iptables -t nat -I PREROUTING -i %s %s-d %s/32 -p %s --dport 53 -m comment --comment %s -j REDIRECT --to-ports %d || exit 75\n", iface, src, rip, proto, tag, DNSPort)
 		}
 	}
-	fmt.Fprintf(&up, "iptables -t mangle -I %s || exit 75\ntrap - EXIT\n", hookArgs)
+	fmt.Fprintf(&up, "iptables -t mangle -I %s || exit 75\n", hookArgs)
+	if n.UseIpset {
+		up.WriteString(ipsetInstallDNS)
+	}
+	up.WriteString("trap - EXIT\n")
 
 	var down strings.Builder
-	down.WriteString(`del_ipt() {
-    tbl=$1; shift
-    while :; do
-        if iptables -t "$tbl" -C "$@" 2>/dev/null; then
-            iptables -t "$tbl" -D "$@" || return 1
-        else
-            code=$?
-            [ "$code" -eq 1 ]
-            return
-        fi
-    done
-}
+	if n.UseIpset {
+		down.WriteString(ipsetDNSPaths(n.DnsmasqConfDir))
+	}
+	down.WriteString(iptablesDeleteRule + `
 if [ -f "$BASE/chain-owned" ]; then
 `)
-	fmt.Fprintf(&down, "    del_ipt mangle %s\n", hookArgs)
-	if n.RouterIP.Is4() {
+	fmt.Fprintf(&down, "    if iptables -t mangle -S UNBLOCK >/dev/null 2>&1; then\n        del_ipt mangle %s\n    fi\n", hookArgs)
+	if n.UseIpset {
+		fmt.Fprintf(&down, `    del_ipt filter %s
+    forward=$(iptables -t mangle -S FORWARD)
+    if printf '%%s\n' "$forward" | grep -F -- '-o %s ' | grep -Eq -- '--comment "?%s"? -j TCPMSS([[:space:]]|$)'; then
+        del_ipt mangle %s
+    fi
+`, tunInput, tun, tag, tunMSS)
+	} else if n.RouterIP.Is4() {
 		rip := n.RouterIP.String()
 		for _, proto := range []string{"tcp", "udp"} {
 			fmt.Fprintf(&down, "    del_ipt nat PREROUTING -i %s %s-d %s/32 -p %s --dport 53 -m comment --comment %s -j REDIRECT --to-ports %d\n", iface, src, rip, proto, tag, DNSPort)
@@ -743,7 +800,33 @@ chains=$(iptables -t mangle -S)
 if printf '%s\n' "$chains" | grep -Fx -- '-N UNBLOCK' >/dev/null; then exit 47; fi
 rm -f "$BASE/chain-owned"
 `)
+	if n.UseIpset {
+		down.WriteString(ipsetDown)
+	}
 	return up.String(), down.String()
+}
+
+// iptables -C can return 2 for an absent chain or target. Callers establish
+// that those exist before checking rules that refer to them.
+const iptablesDeleteRule = `del_ipt() {
+    tbl=$1; shift
+    while :; do
+        if iptables -t "$tbl" -C "$@" 2>/dev/null; then
+            iptables -t "$tbl" -D "$@" || return 1
+        else
+            [ "$?" -eq 1 ]
+            return
+        fi
+    done
+}
+`
+
+func tunMarkArgs(protocol string, useIpset bool) string {
+	args := "-p " + protocol
+	if useIpset {
+		args += " -m set --match-set unblock dst"
+	}
+	return args + " -j MARK --set-xmark 0x01000000/0x01000000"
 }
 
 func nftablesTun(n Network) (string, string) {
@@ -831,15 +914,9 @@ func iptables(n Network) (string, string) {
 		fmt.Fprintf(&up, "iptables -t mangle -A UNBLOCK -p %s -j TPROXY --on-port %d --tproxy-mark 0x01000000/0x01000000 || exit 75\n", proto, n.Port)
 	}
 	fmt.Fprintf(&up, "iptables -t mangle -I PREROUTING 1 %s || exit 75\ntrap - EXIT\n", jump)
-	down := fmt.Sprintf(`if [ -f "$BASE/chain-owned" ]; then
-    if iptables -t mangle -C PREROUTING %[1]s 2>/dev/null; then
-        iptables -t mangle -D PREROUTING %[1]s
-    else
-        code=$?
-        [ "$code" -eq 1 ] || exit "$code"
-    fi
-    chains=$(iptables -t mangle -S)
-    if printf '%%s\n' "$chains" | grep -Fx -- '-N UNBLOCK' >/dev/null; then
+	down := iptablesDeleteRule + fmt.Sprintf(`if [ -f "$BASE/chain-owned" ]; then
+    if iptables -t mangle -S UNBLOCK >/dev/null 2>&1; then
+        del_ipt mangle PREROUTING %s
         iptables -t mangle -F UNBLOCK
         iptables -t mangle -X UNBLOCK
     fi

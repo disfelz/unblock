@@ -381,6 +381,8 @@ var permanentStartFailures = map[int]string{
 	74: "rules-up.sh: команда ip завершилась ошибкой при чтении или настройке IPv4-маршрутизации",
 	75: "rules-up.sh: iptables не смог применить правила UNBLOCK",
 	76: "rules-up.sh: nftables не смог применить правила UNBLOCK",
+	77: "rules-up.sh: не удалось настроить набор ipset unblock",
+	78: "rules-up.sh: не удалось установить конфигурацию или перезапустить dnsmasq",
 }
 
 func healthReport(out string) HealthReport {

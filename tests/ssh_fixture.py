@@ -53,9 +53,9 @@ def serve(conn, key, passport):
                 command = server.command
                 server.exec_requested.clear()
                 channel.settimeout(5)
-                script = channel.makefile("rb").read(8192)
+                script = channel.makefile("rb").read(32768)
                 if command == b"sh -s":
-                    if b"===OS_RELEASE===" not in script or b"===ELF_HEADERS===" not in script:
+                    if b"===OS_RELEASE===" not in script or b"===END===" not in script:
                         channel.send_exit_status(1)
                     else:
                         channel.sendall(passport)

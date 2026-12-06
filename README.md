@@ -7,7 +7,7 @@ UNBLOCK помогает проверить роутер по SSH и настр�
 [![Go Version](https://img.shields.io/github/go-mod/go-version/disfelz/unblock?label=Go%20Version)](https://github.com/disfelz/unblock/blob/main/go.mod)
 [![License MIT](https://img.shields.io/github/license/disfelz/unblock?label=License)](https://github.com/disfelz/unblock/blob/main/LICENSE)
 
-[Скачать v0.1.0-beta.3](https://github.com/disfelz/unblock/releases/tag/v0.1.0-beta.3) · [Совместимость](https://github.com/disfelz/unblock#совместимость) · [Быстрый старт](https://github.com/disfelz/unblock#быстрый-старт) · [Откат](https://github.com/disfelz/unblock#восстановление-по-ssh) · [Отчёт о роутере](https://github.com/disfelz/unblock/issues/new?template=router-report.yml) · [Сборка](https://github.com/disfelz/unblock#сборка-из-исходников)
+[Скачать v0.1.0-beta.4](https://github.com/disfelz/unblock/releases/tag/v0.1.0-beta.4) · [Совместимость](https://github.com/disfelz/unblock#совместимость) · [Быстрый старт](https://github.com/disfelz/unblock#быстрый-старт) · [Откат](https://github.com/disfelz/unblock#восстановление-по-ssh) · [Отчёт о роутере](https://github.com/disfelz/unblock/issues/new?template=router-report.yml) · [Сборка](https://github.com/disfelz/unblock#сборка-из-исходников)
 
 ## Зачем и как это работает
 
@@ -69,6 +69,16 @@ unblock-cli wizard --host 192.168.31.1 --fingerprint SHA256:ВАШ_ОТПЕЧА�
 ### 5. Удалите установку при необходимости
 
 В Windows нажмите **«Удалить UNBLOCK с роутера»**. В CLI используйте `uninstall` для постоянной установки и `rollback` для временного пилота.
+
+## Обновление доменов на установленном UNBLOCK
+
+Для установки `selective` + `blocked-only` сначала проверьте роутер в GUI, затем откройте **«Обновить список доменов»**. Можно загрузить список с роутера, выбрать встроенный или локальный список и отредактировать его перед применением. Операция использует SSH и сохранённый профиль обхода.
+
+```sh
+unblock-cli update-domains --host 192.168.31.1 --fingerprint SHA256:ВАШ_ОТПЕЧАТОК --domains-file domains.txt
+```
+
+Для короткого списка используйте `--domains 'example.org,example.net'`, для встроенного списка — `--preset default`. В режиме ipset обновляется набор адресов и перезапускается dnsmasq. В классическом режиме на время применения перезапускается sing-box.
 
 ## Восстановление по SSH
 

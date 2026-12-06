@@ -23,6 +23,10 @@ export interface DevicePassport {
   existing_persistent_mb?: number
   existing_tmp_mb?: number
   tmp_free_mb: number
+  has_ipset?: boolean
+  has_xt_set?: boolean
+  has_dnsmasq_ipset?: boolean
+  dnsmasq_conf_dir?: string
   total_ram_mb: number
   has_tun: boolean
   has_tproxy: boolean
@@ -177,6 +181,13 @@ export interface Bridge {
   ReplaceDomains(raw: string): Promise<DomainUpdateResult>
   RemoveDomain(domain: string): Promise<string[]>
   ResetDomains(): Promise<string[]>
+  DefaultDomainPreset(): Promise<string[]>
+  LoadInstalledDomains(connection: Connection): Promise<string[]>
+  UpdateRouterDomains(request: { connection: Connection; domains: string[] }): Promise<{
+    domain_count: number
+    static_cidr_count: number
+    hot_reload: boolean
+  }>
   ImportDomainsFile(replace: boolean): Promise<DomainUpdateResult>
   InspectRouter(connection: Connection, trust?: HostKeyChange | null): Promise<InspectionResult>
   ProbeRouter(connection: Connection): Promise<DevicePassport>

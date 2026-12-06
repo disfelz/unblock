@@ -135,7 +135,7 @@ func (r *progressReader) Read(p []byte) (int, error) {
 // SSH channels already preserve binary data. head keeps the raw fallback
 // bounded on the router as well as on the client.
 func (c *Client) ReadFile(ctx context.Context, remotePath string, maxBytes int) ([]byte, error) {
-	if !validPath(remotePath) || maxBytes < 0 || maxBytes > 1<<20 {
+	if !validPath(remotePath) || maxBytes < 0 || maxBytes > 8<<20 {
 		return nil, errors.New("недопустимый путь или лимит чтения")
 	}
 	cmd := fmt.Sprintf(`p=%s
@@ -143,8 +143,7 @@ if [ ! -e "$p" ] && [ ! -L "$p" ]; then exit 44; fi
 [ -f "$p" ] && [ ! -L "$p" ] || exit 45
 if command -v base64 >/dev/null 2>&1 && (set -o pipefail) 2>/dev/null; then
     set -o pipefail
-    data=$(head -c %d "$p" | base64) || exit 45
-    printf '%%s' "$data"
+    head -c %d "$p" | base64 || exit 45
     exit 46
 fi
 exec head -c %d "$p"

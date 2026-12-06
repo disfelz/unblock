@@ -13,6 +13,8 @@ export function ApplySetup(arg1:transport.Config,arg2:orchestrator.Request):Prom
 
 export function Cancel():Promise<void>;
 
+export function DefaultDomainPreset():Promise<Array<string>>;
+
 export function DetectLocalClientIP(arg1:string):Promise<string>;
 
 export function Discover():Promise<Array<discovery.Candidate>>;
@@ -24,6 +26,8 @@ export function GetDomains():Promise<Array<string>>;
 export function ImportDomainsFile(arg1:boolean):Promise<domains.UpdateResult>;
 
 export function InspectRouter(arg1:transport.Config,arg2:transport.HostKeyChange):Promise<orchestrator.InspectionResult>;
+
+export function LoadInstalledDomains(arg1:transport.Config):Promise<Array<string>>;
 
 export function LocalGateway():Promise<string>;
 
@@ -44,3 +48,5 @@ export function RunAutoSetup(arg1:string,arg2:string,arg3:app.OptionalOverrides)
 export function RunWizard(arg1:string,arg2:string,arg3:app.OptionalOverrides):Promise<orchestrator.WizardResult>;
 
 export function UninstallRouter(arg1:transport.Config,arg2:transport.HostKeyChange):Promise<orchestrator.RollbackResult>;
+
+export function UpdateRouterDomains(arg1:app.UpdateDomainsRequest):Promise<orchestrator.UpdateDomainsResult>;

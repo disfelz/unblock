@@ -32,7 +32,7 @@ func main() {
 
 func run() error {
 	if len(os.Args) < 2 {
-		return errors.New("unblock-cli discover | check | probe | prepare | wizard | auto | apply | uninstall | rollback | rollback-route | rollback-locked")
+		return errors.New("unblock-cli discover | check | probe | prepare | wizard | auto | apply | update-domains | uninstall | rollback | rollback-route | rollback-locked")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -45,7 +45,7 @@ func run() error {
 	switch sub {
 	case "discover":
 		return out.Encode(discovery.DiscoverRouters(ctx))
-	case "check", "probe", "prepare", "wizard", "auto", "apply", "uninstall", "rollback", "rollback-route", "rollback-locked":
+	case "check", "probe", "prepare", "wizard", "auto", "apply", "update-domains", "uninstall", "rollback", "rollback-route", "rollback-locked":
 	default:
 		return errors.New("неизвестная команда")
 	}
@@ -60,7 +60,7 @@ func run() error {
 	flags.BoolVar(&cfg.LegacyRSA, "legacy-rsa", false, "явно использовать ssh-rsa")
 	fromStdin := flags.Bool("stdin", false, "читать пароль и профиль из stdin")
 	mode := flags.String("mode", "selective", "selective | global")
-	preset := flags.String("preset", "ru-direct", "ru-direct | blocked-only")
+	preset := flags.String("preset", "ru-direct", "ru-direct | blocked-only; для update-domains: default")
 	domainsFlag := flags.String("domains", "", "доменные суффиксы через запятую")
 	domainsFile := flags.String("domains-file", "", "путь к .txt файлу со списком доменов")
 	upstream := flags.String("upstream-ip", "", "ручное переопределение IPv4 upstream")
@@ -178,12 +178,31 @@ func run() error {
 		if err != nil {
 			return fmt.Errorf("чтение файла доменов: %w", err)
 		}
-		parsed, _ := domains.ParseText(string(data))
+		parsed, invalid := domains.ParseText(string(data))
+		if sub == "update-domains" && len(invalid) != 0 {
+			return errors.New("файл содержит недопустимые домены")
+		}
 		domainList = append(domainList, parsed...)
 	}
 	if strings.TrimSpace(*domainsFlag) != "" {
-		parsed, _ := domains.ParseText(*domainsFlag)
+		parsed, invalid := domains.ParseText(*domainsFlag)
+		if sub == "update-domains" && len(invalid) != 0 {
+			return errors.New("список содержит недопустимые домены")
+		}
 		domainList = append(domainList, parsed...)
+	}
+	if sub == "update-domains" {
+		if len(domainList) == 0 {
+			if *domainsFile != "" || *domainsFlag != "" || *preset != "default" && *preset != "blocked-only" {
+				return errors.New("задайте --domains, --domains-file или --preset default")
+			}
+			domainList = domains.DefaultList()
+		}
+		result, err := o.UpdateDomains(ctx, cfg, domainList)
+		if err != nil {
+			return err
+		}
+		return out.Encode(result)
 	}
 	if *mode == "selective" && *preset == "blocked-only" && len(domainList) == 0 {
 		if store, err := domains.DefaultStore(); err == nil {

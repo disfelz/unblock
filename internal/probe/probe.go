@@ -85,6 +85,10 @@ type DevicePassport struct {
 	HasEntware           bool                 `json:"has_entware"`
 	HasSystemd           bool                 `json:"has_systemd"`
 	HasCurl              bool                 `json:"has_curl"`
+	HasIpset             bool                 `json:"has_ipset,omitempty"`
+	HasXtSet             bool                 `json:"has_xt_set,omitempty"`
+	HasDnsmasqIpset      bool                 `json:"has_dnsmasq_ipset,omitempty"`
+	DnsmasqConfDir       string               `json:"dnsmasq_conf_dir,omitempty"`
 	CurlProtocols        []string             `json:"curl_protocols,omitempty"`
 	DNSListenAddr        string               `json:"dns_listen_addr,omitempty"`
 	IPRouteLocalSample   []string             `json:"ip_route_local_sample,omitempty"`
@@ -118,6 +122,11 @@ func (p *DevicePassport) UseScopedPolicyTUN() bool {
 	return p.PreferPolicyTUN() && p.HasIP && (p.Firewall == FirewallIptables || p.Firewall == FirewallNftables)
 }
 
+func (p *DevicePassport) SupportsIpsetSelective() bool {
+	return p.UseScopedPolicyTUN() && p.Firewall == FirewallIptables && p.HasIpset && p.HasXtSet &&
+		p.HasDnsmasqIpset && p.DnsmasqConfDir != ""
+}
+
 var validIfaceName = regexp.MustCompile(`^[a-zA-Z0-9._-]{1,32}$`)
 
 // Inspect gathers read-only telemetry from any connected Linux router.
@@ -125,6 +134,8 @@ func Inspect(ctx context.Context, client interface {
 	Run(context.Context, string, io.Reader) (*transport.ExecResult, error)
 }, host string) (*DevicePassport, error) {
 	script := `
+PATH=/usr/sbin:/sbin:/usr/bin:/bin
+export PATH
 echo "===UID==="; id -u 2>/dev/null || echo 0
 echo "===UNAME_M==="; uname -m 2>/dev/null
 echo "===UNAME_R==="; uname -r 2>/dev/null
@@ -143,6 +154,13 @@ echo "===DF_ETC==="; df -k /etc 2>/dev/null | tail -n 1
 echo "===DF_TMP==="; df -k /tmp 2>/dev/null | tail -n 1
 echo "===HAS_NFT==="; command -v nft >/dev/null 2>&1 && echo 1 || echo 0
 echo "===HAS_IPT==="; command -v iptables >/dev/null 2>&1 && echo 1 || echo 0
+echo "===HAS_IPSET==="; command -v ipset >/dev/null 2>&1 && echo 1 || echo 0
+echo "===HAS_XT_SET==="
+if grep -qx set /proc/net/ip_tables_matches 2>/dev/null || grep -q '^xt_set ' /proc/modules 2>/dev/null; then echo 1; fi
+echo "===HAS_DNSMASQ_IPSET==="
+LC_ALL=C dnsmasq -v 2>&1 | awk '/^Compile time options:/ { for(i=1;i<=NF;i++) { if($i=="ipset") yes=1; if($i=="no-ipset") no=1 } } END { if(yes&&!no) print 1 }'
+echo "===DNSMASQ_CONF_DIR==="
+` + dnsmasqDirectoryProbe + `
 echo "===HAS_UCI==="; command -v uci >/dev/null 2>&1 && echo 1 || echo 0
 echo "===HAS_PROCD==="; [ -f /etc/rc.common ] && echo 1 || echo 0
 echo "===HAS_ENTWARE==="; [ -d /opt/etc/init.d ] && echo 1 || echo 0
@@ -325,6 +343,10 @@ func Parse(host, output string) (*DevicePassport, error) {
 		PilotNetworkState:  "unknown",
 		HasIP:              sections["HAS_IP"] == "1",
 		HasCurl:            strings.TrimSpace(sections["HAS_CURL"]) == "1",
+		HasIpset:           sections["HAS_IPSET"] == "1",
+		HasXtSet:           sections["HAS_XT_SET"] == "1",
+		HasDnsmasqIpset:    sections["HAS_DNSMASQ_IPSET"] == "1",
+		DnsmasqConfDir:     dnsmasqConfDir(sections["DNSMASQ_CONF_DIR"]),
 		HasTun:             strings.TrimSpace(sections["HAS_TUN"]) == "1",
 		HasTProxy:          strings.TrimSpace(sections["HAS_TPROXY"]) == "1",
 		HasNFQueue:         strings.TrimSpace(sections["HAS_NFQUEUE"]) == "1",

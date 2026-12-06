@@ -86,6 +86,38 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class UpdateDomainsRequest {
+	    connection: transport.Config;
+	    domains: string[];
+
+	    static createFrom(source: any = {}) {
+	        return new UpdateDomainsRequest(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.connection = this.convertValues(source["connection"], transport.Config);
+	        this.domains = source["domains"];
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 
 }
 
@@ -585,6 +617,42 @@ export namespace orchestrator {
 		}
 	}
 	
+	export class UpdateDomainsResult {
+	    domain_count: number;
+	    static_cidr_count: number;
+	    hot_reload: boolean;
+	    verify: HealthReport;
+
+	    static createFrom(source: any = {}) {
+	        return new UpdateDomainsResult(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.domain_count = source["domain_count"];
+	        this.static_cidr_count = source["static_cidr_count"];
+	        this.hot_reload = source["hot_reload"];
+	        this.verify = this.convertValues(source["verify"], HealthReport);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
 	export class WizardResult {
 	    status: string;
 	    summary: string;
@@ -695,6 +763,10 @@ export namespace probe {
 	    has_entware: boolean;
 	    has_systemd: boolean;
 	    has_curl: boolean;
+	    has_ipset?: boolean;
+	    has_xt_set?: boolean;
+	    has_dnsmasq_ipset?: boolean;
+	    dnsmasq_conf_dir?: string;
 	    curl_protocols?: string[];
 	    dns_listen_addr?: string;
 	    ip_route_local_sample?: string[];
@@ -744,6 +816,10 @@ export namespace probe {
 	        this.has_entware = source["has_entware"];
 	        this.has_systemd = source["has_systemd"];
 	        this.has_curl = source["has_curl"];
+	        this.has_ipset = source["has_ipset"];
+	        this.has_xt_set = source["has_xt_set"];
+	        this.has_dnsmasq_ipset = source["has_dnsmasq_ipset"];
+	        this.dnsmasq_conf_dir = source["dnsmasq_conf_dir"];
 	        this.curl_protocols = source["curl_protocols"];
 	        this.dns_listen_addr = source["dns_listen_addr"];
 	        this.ip_route_local_sample = source["ip_route_local_sample"];

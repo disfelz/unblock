@@ -26,12 +26,16 @@ type Plan struct {
 }
 
 type Network struct {
-	Upstream     netip.Addr
-	Pilot        netip.Addr
-	RouterIP     netip.Addr
-	Port         int
-	LANInterface string
-	WholeLAN     bool
+	Upstream       netip.Addr
+	Pilot          netip.Addr
+	RouterIP       netip.Addr
+	Port           int
+	LANInterface   string
+	WholeLAN       bool
+	UseIpset       bool
+	DnsmasqConfDir string
+	Domains        []string
+	StaticCIDRs    []string
 }
 
 func (n Network) Iface() string {

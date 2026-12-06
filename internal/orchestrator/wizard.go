@@ -19,6 +19,7 @@ import (
 	"github.com/disfelz/unblock/internal/domains"
 	"github.com/disfelz/unblock/internal/drivers"
 	"github.com/disfelz/unblock/internal/engines"
+	"github.com/disfelz/unblock/internal/engines/singbox"
 	"github.com/disfelz/unblock/internal/probe"
 	"github.com/disfelz/unblock/internal/transport"
 )
@@ -64,13 +65,19 @@ type wizardSSH interface {
 }
 
 type permanentMeta struct {
-	InstalledAt   time.Time                 `json:"installed_at_utc"`
-	Driver        string                    `json:"driver"`
-	AutostartMode string                    `json:"autostart_mode"`
-	Mechanism     string                    `json:"mechanism"`
-	LANInterface  string                    `json:"lan_interface"`
-	Strategy      artifacts.StorageStrategy `json:"storage_strategy"`
-	EngineVersion string                    `json:"engine_version"`
+	InstalledAt    time.Time                 `json:"installed_at_utc"`
+	Driver         string                    `json:"driver"`
+	AutostartMode  string                    `json:"autostart_mode"`
+	Mechanism      string                    `json:"mechanism"`
+	LANInterface   string                    `json:"lan_interface"`
+	Strategy       artifacts.StorageStrategy `json:"storage_strategy"`
+	EngineVersion  string                    `json:"engine_version"`
+	IpsetMode      bool                      `json:"ipset_mode,omitempty"`
+	Mode           engines.RoutingMode       `json:"mode,omitempty"`
+	Preset         string                    `json:"preset,omitempty"`
+	Base           string                    `json:"base,omitempty"`
+	DnsmasqConfDir string                    `json:"dnsmasq_conf_dir,omitempty"`
+	DomainCount    int                       `json:"domain_count,omitempty"`
 }
 
 func (o *Orchestrator) InspectWithCompat(ctx context.Context, cfg transport.Config, trust *transport.HostKeyChange) (*InspectionResult, error) {
@@ -295,6 +302,14 @@ func (o *Orchestrator) installPermanent(ctx context.Context, c wizardSSH, host s
 		port = 7893
 	}
 	profile.PilotLogging = false
+	profile.UseIpset = profile.Mode == engines.ModeSelective && profile.Preset == "blocked-only" && p.SupportsIpsetSelective()
+	blockedOnly := profile.Mode == engines.ModeSelective && profile.Preset == "blocked-only"
+	if blockedOnly {
+		profile.DomainSuffixes, err = singbox.NormalizeDomainSuffixes(profile.DomainSuffixes)
+		if err != nil {
+			return nil, err
+		}
+	}
 	cfgJSON, err := o.engine.GenerateConfig(p, profile)
 	if err != nil {
 		return nil, err
@@ -326,9 +341,20 @@ func (o *Orchestrator) installPermanent(ctx context.Context, c wizardSSH, host s
 		LANInterface: p.LANInterface,
 		WholeLAN:     true,
 	}
+	if profile.UseIpset {
+		netCfg.UseIpset = true
+		netCfg.DnsmasqConfDir = p.DnsmasqConfDir
+		netCfg.Domains = profile.DomainSuffixes
+		netCfg.StaticCIDRs = singbox.ExtraAppCIDRs(profile.DomainSuffixes)
+	}
 	plan, err := d.PermanentPlan(p, netCfg, placement.Strategy)
 	if err != nil {
 		return nil, err
+	}
+	domainCount := 0
+	if blockedOnly {
+		domainCount = len(profile.DomainSuffixes)
+		plan.Files["domains.txt"] = strings.Join(profile.DomainSuffixes, "\n") + "\n"
 	}
 
 	snapDir, err := backup.Create(ctx, o.backupRoot, c, p)
@@ -337,22 +363,35 @@ func (o *Orchestrator) installPermanent(ctx context.Context, c wizardSSH, host s
 	}
 
 	metaBytes, err := json.MarshalIndent(permanentMeta{
-		InstalledAt:   time.Now().UTC(),
-		Driver:        plan.Driver,
-		AutostartMode: plan.AutostartMode,
-		Mechanism:     plan.Mechanism,
-		LANInterface:  plan.LANInterface,
-		Strategy:      plan.StorageStrategy,
-		EngineVersion: engine.Version,
+		InstalledAt:    time.Now().UTC(),
+		Driver:         plan.Driver,
+		AutostartMode:  plan.AutostartMode,
+		Mechanism:      plan.Mechanism,
+		LANInterface:   plan.LANInterface,
+		Strategy:       plan.StorageStrategy,
+		EngineVersion:  engine.Version,
+		IpsetMode:      profile.UseIpset,
+		Mode:           profile.Mode,
+		Preset:         profile.Preset,
+		Base:           plan.Directory,
+		DnsmasqConfDir: netCfg.DnsmasqConfDir,
+		DomainCount:    domainCount,
 	}, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 
-	rollbackOnFail := func() {
+	rollbackOnFail := func(cause error) error {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		_, _ = c.Run(cleanCtx, "sh -s", strings.NewReader(plan.Files["uninstall.sh"]))
+		res, err := c.Run(cleanCtx, "sh -s", strings.NewReader(plan.Files["uninstall.sh"]))
+		if err != nil {
+			return errors.Join(cause, fmt.Errorf("откат постоянной установки: %w", err))
+		}
+		if res.ExitCode != 0 {
+			return errors.Join(cause, fmt.Errorf("откат постоянной установки завершился с кодом %d", res.ExitCode))
+		}
+		return cause
 	}
 
 	for _, name := range []string{"stop.sh", "rules-down.sh", "rules-up.sh", "check.sh", "start.sh", "verify.sh", "enable-autostart.sh", "uninstall.sh"} {
@@ -361,8 +400,14 @@ func (o *Orchestrator) installPermanent(ctx context.Context, c wizardSSH, host s
 			continue
 		}
 		if err := c.WriteFile(ctx, path.Join(plan.Directory, name), []byte(body), "0700", nil); err != nil {
-			rollbackOnFail()
-			return nil, fmt.Errorf("загрузка %s: %w", name, err)
+			return nil, rollbackOnFail(fmt.Errorf("загрузка %s: %w", name, err))
+		}
+	}
+	for _, name := range []string{"dnsmasq-unblock.conf", "ipset-static.restore", "domains.txt"} {
+		if body, ok := plan.Files[name]; ok {
+			if err := c.WriteFile(ctx, path.Join(plan.Directory, name), []byte(body), "0600", nil); err != nil {
+				return nil, rollbackOnFail(fmt.Errorf("загрузка %s: %w", name, err))
+			}
 		}
 	}
 	binMode := "0700"
@@ -370,47 +415,38 @@ func (o *Orchestrator) installPermanent(ctx context.Context, c wizardSSH, host s
 		binMode = "0600"
 	}
 	if err := c.WriteFile(ctx, plan.BinaryPath, placement.Data, binMode, nil); err != nil {
-		rollbackOnFail()
-		return nil, fmt.Errorf("загрузка движка: %w", err)
+		return nil, rollbackOnFail(fmt.Errorf("загрузка движка: %w", err))
 	}
 	if err := c.WriteFile(ctx, path.Join(plan.Directory, "config.json"), cfgJSON, "0600", nil); err != nil {
-		rollbackOnFail()
-		return nil, fmt.Errorf("загрузка config.json: %w", err)
+		return nil, rollbackOnFail(fmt.Errorf("загрузка config.json: %w", err))
 	}
 	if err := c.WriteFile(ctx, path.Join(plan.Directory, "permanent.json"), metaBytes, "0600", nil); err != nil {
-		rollbackOnFail()
-		return nil, fmt.Errorf("загрузка permanent.json: %w", err)
+		return nil, rollbackOnFail(fmt.Errorf("загрузка permanent.json: %w", err))
 	}
 
 	if err := checked(ctx, c, "проверка конфигурации sing-box", script(plan.Directory, "check.sh"), nil); err != nil {
-		rollbackOnFail()
-		return nil, err
+		return nil, rollbackOnFail(err)
 	}
 	if err := checked(ctx, c, "настройка автозапуска", script(plan.Directory, "enable-autostart.sh"), nil); err != nil {
-		rollbackOnFail()
-		return nil, err
+		return nil, rollbackOnFail(err)
 	}
 	if err := checked(ctx, c, "запуск службы UNBLOCK", script(plan.Directory, "start.sh"), nil); err != nil {
-		rollbackOnFail()
-		return nil, err
+		return nil, rollbackOnFail(err)
 	}
 	if plan.AutostartMode == "openwrt_procd" {
 		if err := checked(ctx, c, "запуск наблюдения procd", "/etc/init.d/unblock start", nil); err != nil {
-			rollbackOnFail()
-			return nil, err
+			return nil, rollbackOnFail(err)
 		}
 	}
 
 	res, err := c.Run(ctx, script(plan.Directory, "verify.sh"), nil)
 	if err != nil || res.ExitCode != 0 {
-		rollbackOnFail()
-		return nil, errors.New("проверка после постоянной установки не завершилась; изменения автоматически удалены")
+		return nil, rollbackOnFail(errors.New("проверка после постоянной установки не завершилась"))
 	}
 	health := healthReport(res.Stdout)
 	annotateHealth(ctx, c, &health)
 	if !health.ServiceRunning || (health.DirectHTTPSOK != nil && !*health.DirectHTTPSOK) || (health.TunnelHTTPSOK != nil && !*health.TunnelHTTPSOK) {
-		rollbackOnFail()
-		return nil, errors.New("постоянная установка не прошла проверку сети и была автоматически отменена")
+		return nil, rollbackOnFail(errors.New("постоянная установка не прошла проверку сети"))
 	}
 
 	return &PermanentResult{
@@ -460,7 +496,9 @@ func (o *Orchestrator) uninstallPermanent(ctx context.Context, c pilotSSH, host 
 			continue
 		}
 		cmd := fmt.Sprintf("if [ -x %s ]; then %s; fi", script(dir, "uninstall.sh"), script(dir, "uninstall.sh"))
-		_, _ = c.Run(ctx, cmd, nil)
+		if err := checked(ctx, c, "удаление постоянной установки", cmd, nil); err != nil {
+			return nil, err
+		}
 	}
 	if p.PilotStatePresent || p.PilotNetworkState == "present" {
 		if res, err := o.rollback(ctx, c, host); err == nil {

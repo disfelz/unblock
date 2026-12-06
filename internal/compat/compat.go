@@ -118,6 +118,9 @@ func Evaluate(p *probe.DevicePassport, driverName string, supportsPermanent bool
 	}
 
 	switch {
+	case p.SupportsIpsetSelective():
+		r.Mechanism = "tun_iptables"
+		add(RequirementCheck{ID: "routing", Title: "Перехват трафика", Status: StatusPass, Detail: "Policy-TUN + ipset/dnsmasq для выборочной установки: прямой IPv4-трафик минует sing-box и сохраняет возможность аппаратного ускорения"})
 	case p.UseScopedPolicyTUN() && p.Firewall == probe.FirewallIptables:
 		r.Mechanism = "tun_iptables"
 		add(RequirementCheck{ID: "routing", Title: "Перехват трафика", Status: StatusPass, Detail: "Policy-TUN (unblock0) + iptables MARK + NAT DNS redirect (совместимо с ECM/SFE)"})

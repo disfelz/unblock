@@ -11,6 +11,7 @@ const (
 
 type ConfigRequest struct {
 	PilotLogging   bool        `json:"-"`
+	UseIpset       bool        `json:"-"`
 	Mode           RoutingMode `json:"mode"`
 	ProxyURI       string      `json:"proxy_uri"`
 	WireGuard      string      `json:"wireguard"`

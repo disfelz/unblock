@@ -121,11 +121,12 @@ export default function App() {
   const [bulkText, setBulkText] = useState('')
   const [domainNotice, setDomainNotice] = useState('')
   const [domainError, setDomainError] = useState('')
+  const [installedDomainText, setInstalledDomainText] = useState<string>()
 
   const [passport, setPassport] = useState<DevicePassport>()
   const [compat, setCompat] = useState<CompatReport>()
   const [wizard, setWizard] = useState<WizardResult>()
-  const [busy, setBusy] = useState<'wizard' | 'check' | 'uninstall'>()
+  const [busy, setBusy] = useState<'wizard' | 'check' | 'uninstall' | 'domains-load' | 'domains-update'>()
   const [pendingAction, setPendingAction] = useState<'wizard' | 'check' | 'uninstall'>('wizard')
   const operation = useRef(false)
   const [progress, setProgress] = useState<ProgressEvent>()
@@ -172,6 +173,8 @@ export default function App() {
     setClientIP('')
     setPassport(undefined)
     setCompat(undefined)
+    setWizard(undefined)
+    setInstalledDomainText(undefined)
     if (!bridge || !host) return
     let cancelled = false
     void bridge.DetectLocalClientIP(host).then(ip => {
@@ -321,6 +324,7 @@ export default function App() {
           setWizard(undefined)
           setPassport(undefined)
           setCompat(undefined)
+          setInstalledDomainText(undefined)
         }
       } else {
         const mode: RoutingMode = routePreset === 'global' ? 'global' : 'selective'
@@ -352,6 +356,34 @@ export default function App() {
       }
       operation.current = false
       setBusy(undefined)
+    }
+  }
+
+  async function routerDomains(update: boolean) {
+    if (!bridge || operation.current || !credentials) return
+    const suffixes = installedDomainText?.trim().split(/[\s,]+/).filter(Boolean) ?? []
+    if (update && suffixes.length === 0) return
+    operation.current = true
+    setBusy(update ? 'domains-update' : 'domains-load')
+    setMessage('')
+    setNotice('')
+    setProgress(undefined)
+    const connection = { host, port, username: username.trim(), password, fingerprint: fingerprint.trim(), legacyRSA }
+    try {
+      if (update) {
+        const result = await bridge.UpdateRouterDomains({ connection, domains: suffixes })
+        const status = result.hot_reload ? 'Обновлено без перезапуска обхода' : 'Конфигурация обновлена'
+        setNotice(`${status} · доменов: ${result.domain_count}, статических подсетей: ${result.static_cidr_count}`)
+      } else {
+        const list = await bridge.LoadInstalledDomains(connection)
+        setInstalledDomainText(list.join('\n'))
+      }
+    } catch (error) {
+      setMessage(String(error))
+    } finally {
+      if (update) setPassword('')
+      setBusy(undefined)
+      operation.current = false
     }
   }
 
@@ -479,11 +511,35 @@ export default function App() {
           </button>
         </div>
 
-        {(passport?.permanent_installed || wizard?.status === 'installed_permanent') && (
+        {(passport?.permanent_installed || wizard?.status === 'installed_permanent') && <>
+          <div className="domainBox">
+            <div className="domainHead">
+              <span className="domainTitle">Обновить список доменов</span>
+              <button type="button" className="secondary compact" disabled={!bridge || !credentials || !!busy} onClick={() => void routerDomains(false)}>
+                Прочитать с роутера
+              </button>
+            </div>
+            {installedDomainText !== undefined && <>
+              <label>Домены на роутере
+                <textarea className="bulkArea" spellCheck={false} disabled={!!busy}
+                  value={installedDomainText} onChange={event => setInstalledDomainText(event.target.value)} />
+              </label>
+              <div className="pair">
+                <button type="button" className="secondary compact" disabled={!!busy} onClick={() => {
+                  void bridge?.DefaultDomainPreset().then(list => setInstalledDomainText(list.join('\n'))).catch(error => setMessage(String(error)))
+                }}>Предустановленный список</button>
+                <button type="button" className="secondary compact" disabled={!!busy || domains.length === 0}
+                  onClick={() => setInstalledDomainText(domains.join('\n'))}>Мой список на ПК</button>
+              </div>
+              <button type="button" disabled={!credentials || !!busy || !installedDomainText.trim()} onClick={() => void routerDomains(true)}>
+                Применить список к роутеру
+              </button>
+            </>}
+          </div>
           <button type="button" className="secondary" disabled={!bridge || !credentials || !!busy} onClick={() => void run('uninstall')}>
             Удалить UNBLOCK с роутера
           </button>
-        )}
+        </>}
 
         <details>
           <summary>Расширенные настройки</summary>

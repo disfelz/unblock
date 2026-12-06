@@ -225,6 +225,27 @@ func (a *App) UninstallRouter(cfg transport.Config, trust *transport.HostKeyChan
 	return a.orch.UninstallPermanent(ctx, cfg, trust)
 }
 
+type ConnectRequest = transport.Config
+
+type UpdateDomainsRequest struct {
+	Connection ConnectRequest `json:"connection"`
+	Domains    []string       `json:"domains"`
+}
+
+func (a *App) LoadInstalledDomains(req ConnectRequest) ([]string, error) {
+	ctx, done := a.operation(35 * time.Second)
+	defer done()
+	return a.orch.ReadInstalledDomains(ctx, req)
+}
+
+func (a *App) UpdateRouterDomains(req UpdateDomainsRequest) (*orchestrator.UpdateDomainsResult, error) {
+	ctx, done := a.operation(2 * time.Minute)
+	defer done()
+	return a.orch.UpdateDomains(ctx, req.Connection, req.Domains)
+}
+
+func (a *App) DefaultDomainPreset() []string { return domains.DefaultList() }
+
 type OptionalOverrides struct {
 	Host             string                   `json:"host"`
 	Port             int                      `json:"port"`

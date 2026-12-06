@@ -1,5 +1,12 @@
 package singbox
 
+import "github.com/disfelz/unblock/internal/domains"
+
+// NormalizeDomainSuffixes validates the suffixes used in sing-box and dnsmasq.
+func NormalizeDomainSuffixes(values []string) ([]string, error) {
+	return domains.NormalizeSuffixes(values)
+}
+
 type appCIDRGroup struct {
 	triggers []string
 	cidrs    []string
@@ -59,7 +66,8 @@ var appCIDRGroups = []appCIDRGroup{
 	},
 }
 
-func extraAppCIDRs(domains []string) []string {
+// ExtraAppCIDRs returns the IPv4 networks triggered by normalized domain suffixes.
+func ExtraAppCIDRs(domains []string) []string {
 	present := make(map[string]struct{}, len(domains))
 	for _, d := range domains {
 		present[d] = struct{}{}

@@ -189,6 +189,72 @@ func TestPilotMixedAndTransientLogging(t *testing.T) {
 
 }
 
+func TestIpsetSelectiveConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, preset          string
+		mode                  engines.RoutingMode
+		pilot, hasIPSet, want bool
+	}{
+		{"permanent", "blocked-only", engines.ModeSelective, false, true, true},
+		{"pilot", "blocked-only", engines.ModeSelective, true, true, false},
+		{"unsupported", "blocked-only", engines.ModeSelective, false, false, false},
+		{"ru-direct", "ru-direct", engines.ModeSelective, false, true, false},
+		{"global", "", engines.ModeGlobal, false, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &probe.DevicePassport{
+				OSType: probe.OSMiWiFiStock, Firewall: probe.FirewallIptables, HasIP: true, HasTun: true,
+				HasIpset: tc.hasIPSet, HasXtSet: true, HasDnsmasqIpset: true, DnsmasqConfDir: "/tmp/dnsmasq.d",
+			}
+			data, err := New().GenerateConfig(p, engines.ConfigRequest{
+				Mode: tc.mode, Preset: tc.preset, PilotLogging: tc.pilot, UseIpset: true,
+				ProxyURI: "trojan://synthetic@198.51.100.4:443", DomainSuffixes: []string{" *.Telegram.org. "},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var cfg struct {
+				Inbounds []object
+				DNS      object
+				Route    object
+			}
+			if err := json.Unmarshal(data, &cfg); err != nil {
+				t.Fatal(err)
+			}
+			tun, dns := cfg.Inbounds[0], cfg.Inbounds[1]
+			if !tc.want {
+				if tun["stack"] != "gvisor" || dns["listen"] != "0.0.0.0" {
+					t.Fatalf("legacy inbounds changed: %v", cfg.Inbounds)
+				}
+				if tc.preset == "blocked-only" && (cfg.Route["rule_set"] == nil || cfg.Route["final"] != "direct") {
+					t.Fatalf("legacy blocked-only route changed: %v", cfg.Route)
+				}
+				return
+			}
+			if tun["stack"] != "system" || tun["mtu"] != float64(1400) ||
+				dns["listen"] != "127.0.0.1" || dns["listen_port"] != float64(DNSPort) {
+				t.Fatalf("unexpected ipset inbounds: %v", cfg.Inbounds)
+			}
+			server := cfg.DNS["servers"].([]any)[0].(map[string]any)
+			if server["type"] != "https" || server["server"] != "1.1.1.1" || server["detour"] != "proxy" || cfg.DNS["strategy"] != "ipv4_only" {
+				t.Fatalf("unexpected DNS configuration: %v", cfg.DNS)
+			}
+			if len(cfg.Route["rules"].([]any)) != 4 || cfg.Route["rule_set"] != nil || cfg.Route["final"] != "proxy" {
+				t.Fatalf("unexpected ipset route: %v", cfg.Route)
+			}
+			if bin := os.Getenv("UNBLOCK_SINGBOX_TEST"); bin != "" {
+				path := filepath.Join(t.TempDir(), "config.json")
+				if err := os.WriteFile(path, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if out, err := exec.Command(bin, "check", "-c", path).CombinedOutput(); err != nil {
+					t.Fatalf("sing-box check: %v: %s", err, out)
+				}
+			}
+		})
+	}
+}
+
 func TestPolicyRoutedTUNConfigForAX6000(t *testing.T) {
 	p := &probe.DevicePassport{
 		OSType:         probe.OSMiWiFiStock,
