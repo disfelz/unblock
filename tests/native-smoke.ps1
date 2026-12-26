@@ -1,5 +1,5 @@
 # Loopback SSH and UI Automation exercise the production EXE through WebView2.
-param([string]$Python = 'python')
+param([string]$Python = 'python', [string]$OtaFixture)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
@@ -70,6 +70,10 @@ try {
 
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path $bin 'UNBLOCK.exe'
+    if ($OtaFixture) {
+        $OtaFixture = (Resolve-Path -LiteralPath $OtaFixture).Path
+        $start.FileName = Join-Path $OtaFixture '0.0.1/UNBLOCK.exe'
+    }
     $start.UseShellExecute = $false
     $start.Environment['AppData'] = Join-Path $profile.FullName 'roaming'
     $start.Environment['LocalAppData'] = Join-Path $profile.FullName 'local'
@@ -144,6 +148,9 @@ try {
     if ($domains.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expand)) { $expand.Expand() } else { Press 'Мой список на ПК' }
     $null = Find-Control 'api.medal.tv' ([Windows.Automation.ControlType]::Text)
     Write-Output 'Restart OK, profiles, rename, domains, selected server, password and SSH check without prompt'
+    if ($OtaFixture) {
+        . (Join-Path $PSScriptRoot 'ota/verify.ps1')
+    }
 } finally {
     if ($app -and !$app.HasExited) { $app.Kill($true); $app.WaitForExit() }
     if (!$other.HasExited) { $other.Kill($true); $other.WaitForExit() }

@@ -7,11 +7,17 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/disfelz/unblock/internal/releaseauth"
 	"golang.org/x/sys/windows"
 )
 
 func supported() bool { return runtime.GOARCH == "amd64" && windows.RtlGetVersion().MajorVersion >= 10 }
 func authentic(path string) bool {
+	// The signer policy is fixed at build time. The two policies never
+	// fall back to each other on an invalid signature.
+	if projectSigners != "" {
+		return releaseauth.Verify(path, projectSigners) == nil
+	}
 	f, e := pe.Open(path)
 	if e != nil {
 		return false

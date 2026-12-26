@@ -1,0 +1,43 @@
+// Compiled only by the isolated test overlay. No external traffic or alternate
+// update URL is used by this test. Never part of a production build.
+package updater
+
+import (
+	"bytes"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+type fixtureHTTP struct{}
+
+func init() {
+	if len(os.Args) > 1 && os.Args[1] == "--ota-confirm" && os.Getenv("UNBLOCK_FIXTURE_CRASH") == "1" {
+		os.Exit(17)
+	}
+	client.Transport = fixtureHTTP{}
+}
+
+func (fixtureHTTP) RoundTrip(req *http.Request) (*http.Response, error) {
+	path := req.URL.String()
+	var raw []byte
+	var e error
+	switch path {
+	case releases + "/latest":
+		raw = []byte("{\"tag_name\":\"v0.0.2\",\"body\":\"Local test only\"}")
+	case download + "0.0.2/" + Asset, download + "0.0.2/" + Metadata:
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		raw, e = os.ReadFile(filepath.Join(filepath.Dir(exe), "fixture", strings.TrimPrefix(path, download+"0.0.2/")))
+	default:
+		return nil, invalid
+	}
+	if e != nil {
+		return nil, e
+	}
+	return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(bytes.NewReader(raw)), ContentLength: int64(len(raw))}, nil
+}

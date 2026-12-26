@@ -16,18 +16,19 @@ import (
 )
 
 type UpdateStatus struct {
-	Current    string `json:"current"`
-	Auto       bool   `json:"auto"`
-	Preview    bool   `json:"preview"`
-	Version    string `json:"version"`
-	Notes      string `json:"notes"`
-	Message    string `json:"message"`
-	Running    bool   `json:"running"`
-	Ready      bool   `json:"ready"`
-	Installing bool   `json:"installing"`
-	Progress   int    `json:"progress"`
-	Disabled   bool   `json:"disabled"`
-	Trusted    bool   `json:"trusted"`
+	Current       string `json:"current"`
+	Auto          bool   `json:"auto"`
+	Preview       bool   `json:"preview"`
+	Version       string `json:"version"`
+	Notes         string `json:"notes"`
+	Message       string `json:"message"`
+	Running       bool   `json:"running"`
+	Ready         bool   `json:"ready"`
+	Installing    bool   `json:"installing"`
+	Progress      int    `json:"progress"`
+	Disabled      bool   `json:"disabled"`
+	Trusted       bool   `json:"trusted"`
+	ProjectSigned bool   `json:"projectSigned"`
 }
 type updateState struct {
 	sync.Mutex
@@ -75,7 +76,7 @@ func (a *App) UpdateStatus() UpdateStatus {
 		u.Lock()
 		defer u.Unlock()
 		s := &u.status
-		*s = UpdateStatus{Current: version.Current, Auto: true, Trusted: updater.Trusted(), Progress: -1}
+		*s = UpdateStatus{Current: version.Current, Auto: true, Trusted: updater.Trusted(), ProjectSigned: updater.ProjectSigned(), Progress: -1}
 		message := updater.Startup()
 		if runtime.GOOS != "windows" || runtime.GOARCH != "amd64" || os.Getenv("UNBLOCK_DISABLE_UPDATES") == "1" {
 			s.Auto = false

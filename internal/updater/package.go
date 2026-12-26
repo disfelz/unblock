@@ -30,6 +30,12 @@ const (
 // current,next public keys for a staged rotation.
 var publicKeys string
 
+// Empty selects the system Authenticode policy on Windows. Project builds
+// explicitly pin a private publisher certificate for application-only trust.
+var projectSigners string
+
+func ProjectSigned() bool { return projectSigners != "" }
+
 func Trusted() bool { return len(keys()) > 0 }
 func keys() []ed25519.PublicKey {
 	var list []ed25519.PublicKey

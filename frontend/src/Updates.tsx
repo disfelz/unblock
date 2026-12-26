@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 type Status = {
   current: string; auto: boolean; preview: boolean; version: string
   notes: string; message: string; running: boolean; progress: number
-  ready: boolean; installing: boolean; disabled: boolean; trusted: boolean
+  ready: boolean; installing: boolean; disabled: boolean; trusted: boolean; projectSigned?: boolean
 }
 type UpdateBridge = {
   UpdateStatus(): Promise<Status>
@@ -55,6 +55,7 @@ export function Updates() {
         <label className="checkbox"><input type="checkbox" checked={s.preview}
           onChange={() => run(() => api.ConfigureUpdates(s.auto, !s.preview))} />
           Получать экспериментальные версии (beta и RC)</label>
+        {s.projectSigned && <p className="caption">Проверяются подпись обновления и сертификат проекта UNBLOCK. Windows может не распознать издателя.</p>}
         {!s.trusted && <p className="warning">В этой сборке нет ключа подписи. Доступна только проверка версий.</p>}
         <button type="button" className="secondary" disabled={s.running}
           onClick={() => run(() => api.CheckUpdates(''))}>Проверить обновления</button>

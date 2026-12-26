@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -124,6 +125,9 @@ func Check(ctx context.Context, current string, preview bool, cache *Cache) (*Ca
 		*cache = Cache{Preview: preview}
 	}
 	raw, tag, e := get(ctx, endpoint, 2<<20, cache.ETag, nil)
+	if errors.Is(e, missing) && !preview {
+		return nil, fmt.Errorf("%w Стабильных выпусков пока нет. Для проверки RC включите экспериментальный канал.", missing)
+	}
 	if e != nil {
 		return nil, e
 	}
@@ -204,7 +208,7 @@ func (c *Candidate) Download(ctx context.Context, progress func(int)) (*Stage, e
 		return nil, diskError
 	}
 	if !authentic(exe) {
-		return nil, errors.New("Для установки требуется действительная подпись Windows (Authenticode).")
+		return nil, errors.New("Подпись Authenticode текущей программы не прошла проверку. Скачайте проверенный выпуск вручную.")
 	}
 	raw, _, e := get(ctx, download+c.Version+"/"+Asset, c.manifest.Size, "", progress)
 	if e != nil {

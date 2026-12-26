@@ -10,7 +10,7 @@ let updates=0,mode=false,switched=0,diagnostic=0,removed=0
 const library={Active:router.ID,Routers:[router],Servers:[{Name:'Fixture',ID:'a',Protocol:'trojan',Host:'test.example',Port:443}],Selected:'a',Warning:''}
 
 w.go={app:{App:{Library:async()=>structuredClone(library),
-UpdateStatus:async()=>({current:'0.1.0-rc.1',auto:mode,preview:false,version:'',trusted:false,progress:-1,message:'Автономно'}),
+UpdateStatus:async()=>({current:'0.1.0-rc.2',auto:mode,preview:false,version:'',trusted:false,progress:-1,message:'Автономно'}),
 ConfigureUpdates:async(auto)=>{mode=auto},CheckUpdates:async(v)=>{assert.equal(v,'');updates++},
 SwitchServer:async(c,id,confirmed)=>{assert.equal(id,'a');assert.ok(confirmed);switched++;return {service_running:true,dns_ok:true,tunnel_https_ok:true}},
 Diagnose:async(c,name)=>{diagnostic++;return {Domain:name,Health:{service_running:true,dns_ok:true,tunnel_https_ok:true}}},

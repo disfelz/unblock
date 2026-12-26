@@ -323,6 +323,7 @@ export namespace app {
 	    progress: number;
 	    disabled: boolean;
 	    trusted: boolean;
+	    projectSigned: boolean;
 
 	    static createFrom(source: any = {}) {
 	        return new UpdateStatus(source);
@@ -342,6 +343,7 @@ export namespace app {
 	        this.progress = source["progress"];
 	        this.disabled = source["disabled"];
 	        this.trusted = source["trusted"];
+	        this.projectSigned = source["projectSigned"];
 	    }
 	}
 

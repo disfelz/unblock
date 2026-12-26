@@ -10,14 +10,44 @@ permissions:
 jobs:
   verify:
     uses: ./.github/workflows/build.yml
-  # The first unsigned RC runs verification only. Publish the tested local
-  # binaries manually as a prerelease, without a manifest or install package.
-  windows:
-    if: github.ref_name != 'v0.1.0-rc.1'
+  # Explicit one-time enrollment. Only public values and values sealed
+  # to the release-signing environment key leave this ephemeral runner.
+  enroll:
     needs: verify
+    if: github.ref_name == vars.UNBLOCK_ENROLL && github.ref_name != 'v0.1.0-rc.1'
+    runs-on: ubuntu-24.04
+    environment: release-enrollment
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version: '1.26'
+      - run: go mod download && go mod verify && go build -o ./enroll ./cmd/release-tools
+      - name: Seal new identities to the GitHub environment
+        env:
+          UNBLOCK_ENROLL: ${{ vars.UNBLOCK_ENROLL }}
+          SIGNING_ENV_KEY_ID: ${{ vars.SIGNING_ENV_KEY_ID }}
+          SIGNING_ENV_PUBLIC_KEY: ${{ vars.SIGNING_ENV_PUBLIC_KEY }}
+        run: ./enroll enroll
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: sealed-enrollment
+          path: enrollment.json
+          retention-days: 1
+          if-no-files-found: error
+  windows:
+    if: >-
+      always() && !cancelled() && github.ref_name != 'v0.1.0-rc.1' &&
+      needs.verify.result == 'success' &&
+      (needs.enroll.result == 'success' || needs.enroll.result == 'skipped')
+    needs: [verify, enroll]
     environment: release-signing
     env:
       OTA_PUBLIC_KEYS: ${{ vars.OTA_PUBLIC_KEYS }}
+      WINDOWS_SIGNER_PINS: ${{ vars.WINDOWS_SIGNER_PINS }}
+      WINDOWS_SIGNING_CERT: ${{ vars.WINDOWS_SIGNING_CERT }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -43,8 +73,22 @@ jobs:
       - name: Build Windows GUI with embedded rotation keys
         run: |
           if ($env:OTA_PUBLIC_KEYS -cnotmatch '^[A-Za-z0-9+/]{43}=(,[A-Za-z0-9+/]{43}=)*$') { throw 'OTA_PUBLIC_KEYS missing or malformed' }
-          wails build -platform windows/amd64 -webview2 error -ldflags "-X github.com/disfelz/unblock/internal/updater.publicKeys=$env:OTA_PUBLIC_KEYS"
-      - name: Sign Windows GUI with Authenticode
+          $ld = "-X github.com/disfelz/unblock/internal/updater.publicKeys=$env:OTA_PUBLIC_KEYS"
+          if ($env:WINDOWS_SIGNER_PINS) {
+            if (!$env:WINDOWS_SIGNING_CERT -or $env:WINDOWS_SIGNER_PINS -cnotmatch '^[a-f0-9]{64}(,[a-f0-9]{64})*$') { throw 'Malformed project signer configuration' }
+            $ld += " -X github.com/disfelz/unblock/internal/updater.projectSigners=$env:WINDOWS_SIGNER_PINS"
+          } elseif ($env:WINDOWS_SIGNING_CERT) { throw 'Missing project signer pins' }
+          wails build -platform windows/amd64 -webview2 error -trimpath -ldflags "$ld"
+      - run: go build -trimpath -o build/bin/unblock-cli.exe ./cmd/unblock-cli
+      - run: go build -trimpath -o build/bin/release-tools.exe ./cmd/release-tools
+      - run: go build -trimpath -o build/bin/sign-update.exe ./cmd/sign-update
+      - name: Sign both Windows binaries with the pinned project certificate
+        if: env.WINDOWS_SIGNER_PINS != ''
+        env:
+          WINDOWS_SIGNING_KEY: ${{ secrets.WINDOWS_SIGNING_KEY }}
+        run: ./build/bin/release-tools.exe sign
+      - name: Sign both Windows binaries using a publicly trusted certificate
+        if: env.WINDOWS_SIGNER_PINS == ''
         env:
           PFX: ${{ secrets.WINDOWS_PFX_BASE64 }}
           PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
@@ -52,15 +96,16 @@ jobs:
           if (!$env:PFX -or !$env:PFX_PASSWORD) { throw 'Authenticode is required' }
           $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet
           $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($env:PFX), $env:PFX_PASSWORD, $flags)
-          $sig = Set-AuthenticodeSignature -FilePath build/bin/UNBLOCK.exe -Certificate $cert -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com
-          if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw 'Windows signing failed' }
+          foreach ($file in 'build/bin/UNBLOCK.exe','build/bin/unblock-cli.exe') {
+            $sig = Set-AuthenticodeSignature -FilePath $file -Certificate $cert -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com
+            if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw 'Windows signing failed' }
+          }
       - name: Prepare GUI-only signed update
         env:
           OTA_ED25519_SEED: ${{ secrets.OTA_ED25519_SEED }}
         run: |
           Compress-Archive -LiteralPath build/bin/UNBLOCK.exe -DestinationPath UNBLOCK-update-windows-amd64.zip
-          go run ./cmd/sign-update
-      - run: go build -o build/bin/unblock-cli.exe ./cmd/unblock-cli
+          ./build/bin/sign-update.exe
       - name: Package Windows binaries and documentation
         run: Compress-Archive -LiteralPath build/bin/UNBLOCK.exe,build/bin/unblock-cli.exe,LICENSE,README.md,CHANGELOG.md,docs/OTA.md,REPRO/ACCEPTANCE.md -DestinationPath UNBLOCK-windows-amd64.zip
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -102,8 +147,9 @@ jobs:
           path: unblock-cli-${{ matrix.goos }}-${{ matrix.goarch }}.tar.gz
           if-no-files-found: error
 
+  # Publish RC.2 only after the signed artifacts are verified on Windows.
   publish:
-    if: github.ref_name != 'v0.1.0-rc.1'
+    if: github.ref_name != 'v0.1.0-rc.1' && github.ref_name != 'v0.1.0-rc.2'
     needs: [windows, cli]
     runs-on: ubuntu-24.04
     permissions:
@@ -130,6 +176,6 @@ jobs:
         run: |
           flags=()
           if [[ "$RELEASE_TAG" == *-* ]]; then
-            flags+=(--prerelease)
+            flags+=(--prerelease --latest=false)
           fi
           gh release create --verify-tag --generate-notes "${flags[@]}" -- "$RELEASE_TAG" ./*.zip ./*.tar.gz UNBLOCK-update.json SHA256SUMS.txt
