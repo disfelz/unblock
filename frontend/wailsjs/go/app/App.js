@@ -14,20 +14,56 @@ export function Cancel() {
   return window['go']['app']['App']['Cancel']();
 }
 
+export function CancelUpdate() {
+  return window['go']['app']['App']['CancelUpdate']();
+}
+
+export function CheckEndpoint(arg1) {
+  return window['go']['app']['App']['CheckEndpoint'](arg1);
+}
+
+export function CheckUpdates(arg1) {
+  return window['go']['app']['App']['CheckUpdates'](arg1);
+}
+
+export function ConfigureUpdates(arg1, arg2) {
+  return window['go']['app']['App']['ConfigureUpdates'](arg1, arg2);
+}
+
 export function DefaultDomainPreset() {
   return window['go']['app']['App']['DefaultDomainPreset']();
+}
+
+export function DeleteProfile(arg1) {
+  return window['go']['app']['App']['DeleteProfile'](arg1);
 }
 
 export function DetectLocalClientIP(arg1) {
   return window['go']['app']['App']['DetectLocalClientIP'](arg1);
 }
 
+export function Diagnose(arg1, arg2) {
+  return window['go']['app']['App']['Diagnose'](arg1, arg2);
+}
+
 export function Discover() {
   return window['go']['app']['App']['Discover']();
 }
 
+export function ExportDiagnostics(arg1) {
+  return window['go']['app']['App']['ExportDiagnostics'](arg1);
+}
+
+export function ExportDomains(arg1) {
+  return window['go']['app']['App']['ExportDomains'](arg1);
+}
+
 export function FinishAutoSetup() {
   return window['go']['app']['App']['FinishAutoSetup']();
+}
+
+export function ForgetPassword(arg1) {
+  return window['go']['app']['App']['ForgetPassword'](arg1);
 }
 
 export function GetDomains() {
@@ -38,8 +74,20 @@ export function ImportDomainsFile(arg1) {
   return window['go']['app']['App']['ImportDomainsFile'](arg1);
 }
 
+export function ImportLegacyProfiles() {
+  return window['go']['app']['App']['ImportLegacyProfiles']();
+}
+
+export function ImportProfiles(arg1, arg2, arg3) {
+  return window['go']['app']['App']['ImportProfiles'](arg1, arg2, arg3);
+}
+
 export function InspectRouter(arg1, arg2) {
   return window['go']['app']['App']['InspectRouter'](arg1, arg2);
+}
+
+export function Library() {
+  return window['go']['app']['App']['Library']();
 }
 
 export function LoadInstalledDomains(arg1) {
@@ -52,6 +100,10 @@ export function LocalGateway() {
 
 export function PrepareSetup(arg1) {
   return window['go']['app']['App']['PrepareSetup'](arg1);
+}
+
+export function PreviewDomains(arg1) {
+  return window['go']['app']['App']['PreviewDomains'](arg1);
 }
 
 export function ProbeRouter(arg1) {
@@ -82,10 +134,22 @@ export function RunWizard(arg1, arg2, arg3) {
   return window['go']['app']['App']['RunWizard'](arg1, arg2, arg3);
 }
 
+export function SaveSettings(arg1) {
+  return window['go']['app']['App']['SaveSettings'](arg1);
+}
+
+export function SwitchServer(arg1, arg2, arg3) {
+  return window['go']['app']['App']['SwitchServer'](arg1, arg2, arg3);
+}
+
 export function UninstallRouter(arg1, arg2) {
   return window['go']['app']['App']['UninstallRouter'](arg1, arg2);
 }
 
 export function UpdateRouterDomains(arg1) {
   return window['go']['app']['App']['UpdateRouterDomains'](arg1);
+}
+
+export function UpdateStatus() {
+  return window['go']['app']['App']['UpdateStatus']();
 }

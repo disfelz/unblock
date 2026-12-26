@@ -8,7 +8,16 @@ permissions:
   contents: read
 
 jobs:
+  verify:
+    uses: ./.github/workflows/build.yml
+  # The first unsigned RC runs verification only. Publish the tested local
+  # binaries manually as a prerelease, without a manifest or install package.
   windows:
+    if: github.ref_name != 'v0.1.0-rc.1'
+    needs: verify
+    environment: release-signing
+    env:
+      OTA_PUBLIC_KEYS: ${{ vars.OTA_PUBLIC_KEYS }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -24,19 +33,48 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: go mod download
       - run: go mod verify
+      - run: go vet ./...
       - run: go test -count=1 ./...
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend test
+      - run: npm --prefix frontend run build
+      - run: npm --prefix frontend run test:ui
       - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
-      - run: wails build -platform windows/amd64 -webview2 error
+      - name: Build Windows GUI with embedded rotation keys
+        run: |
+          if ($env:OTA_PUBLIC_KEYS -cnotmatch '^[A-Za-z0-9+/]{43}=(,[A-Za-z0-9+/]{43}=)*$') { throw 'OTA_PUBLIC_KEYS missing or malformed' }
+          wails build -platform windows/amd64 -webview2 error -ldflags "-X github.com/disfelz/unblock/internal/updater.publicKeys=$env:OTA_PUBLIC_KEYS"
+      - name: Sign Windows GUI with Authenticode
+        env:
+          PFX: ${{ secrets.WINDOWS_PFX_BASE64 }}
+          PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
+        run: |
+          if (!$env:PFX -or !$env:PFX_PASSWORD) { throw 'Authenticode is required' }
+          $flags = [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet
+          $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new([Convert]::FromBase64String($env:PFX), $env:PFX_PASSWORD, $flags)
+          $sig = Set-AuthenticodeSignature -FilePath build/bin/UNBLOCK.exe -Certificate $cert -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com
+          if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw 'Windows signing failed' }
+      - name: Prepare GUI-only signed update
+        env:
+          OTA_ED25519_SEED: ${{ secrets.OTA_ED25519_SEED }}
+        run: |
+          Compress-Archive -LiteralPath build/bin/UNBLOCK.exe -DestinationPath UNBLOCK-update-windows-amd64.zip
+          go run ./cmd/sign-update
       - run: go build -o build/bin/unblock-cli.exe ./cmd/unblock-cli
       - name: Package Windows binaries and documentation
-        run: Compress-Archive -LiteralPath build/bin/UNBLOCK.exe,build/bin/unblock-cli.exe,LICENSE,README.md -DestinationPath UNBLOCK-windows-amd64.zip
+        run: Compress-Archive -LiteralPath build/bin/UNBLOCK.exe,build/bin/unblock-cli.exe,LICENSE,README.md,CHANGELOG.md,docs/OTA.md,REPRO/ACCEPTANCE.md -DestinationPath UNBLOCK-windows-amd64.zip
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-windows-amd64
-          path: UNBLOCK-windows-amd64.zip
+          path: |
+            UNBLOCK-windows-amd64.zip
+            UNBLOCK-update-windows-amd64.zip
+            UNBLOCK-update.json
           if-no-files-found: error
 
   cli:
+    if: github.ref_name != 'v0.1.0-rc.1'
+    needs: verify
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -65,6 +103,7 @@ jobs:
           if-no-files-found: error
 
   publish:
+    if: github.ref_name != 'v0.1.0-rc.1'
     needs: [windows, cli]
     runs-on: ubuntu-24.04
     permissions:
@@ -78,7 +117,7 @@ jobs:
       - name: Generate SHA-256 checksums
         working-directory: release
         run: |
-          sha256sum UNBLOCK-windows-amd64.zip \
+          sha256sum UNBLOCK-windows-amd64.zip UNBLOCK-update-windows-amd64.zip UNBLOCK-update.json \
             unblock-cli-linux-amd64.tar.gz unblock-cli-linux-arm64.tar.gz \
             unblock-cli-darwin-amd64.tar.gz unblock-cli-darwin-arm64.tar.gz > SHA256SUMS.txt
       - name: Publish GitHub release
@@ -93,4 +132,4 @@ jobs:
           if [[ "$RELEASE_TAG" == *-* ]]; then
             flags+=(--prerelease)
           fi
-          gh release create --verify-tag --generate-notes "${flags[@]}" -- "$RELEASE_TAG" ./*.zip ./*.tar.gz SHA256SUMS.txt
+          gh release create --verify-tag --generate-notes "${flags[@]}" -- "$RELEASE_TAG" ./*.zip ./*.tar.gz UNBLOCK-update.json SHA256SUMS.txt

@@ -140,64 +140,32 @@ func (o *Orchestrator) RunWizard(ctx context.Context, cfg transport.Config, req 
 		req.Profile.Preset = "ru-direct"
 	}
 	if req.Profile.Mode == engines.ModeSelective && req.Profile.Preset == "blocked-only" && len(req.Profile.DomainSuffixes) == 0 {
-		if store, err := domains.DefaultStore(); err == nil {
-			if loaded, err := store.Load(); err == nil && len(loaded) > 0 {
-				req.Profile.DomainSuffixes = loaded
-			}
-		}
-		if len(req.Profile.DomainSuffixes) == 0 {
-			req.Profile.DomainSuffixes = domains.DefaultList()
-		}
-	}
-
-	var inspect *InspectionResult
-	for updating := false; ; updating = true {
-		fresh, err := o.InspectWithCompat(ctx, cfg, trust)
+		store, err := domains.DefaultStore()
 		if err != nil {
 			return nil, err
 		}
-		inspect = fresh
-		if inspect.HostKeyChanged != nil {
-			return &WizardResult{
-				Status:         "host_key_changed",
-				Summary:        "Ключ SSH роутера обновился — требуется подтверждение",
-				HostKeyChanged: inspect.HostKeyChanged,
-			}, nil
+		req.Profile.DomainSuffixes, err = store.Load()
+		if err != nil {
+			return nil, err
 		}
-		if !inspect.Compat.Supported {
-			return &WizardResult{
-				Status:   "unsupported",
-				Summary:  inspect.Compat.Summary,
-				Passport: inspect.Passport,
-				Compat:   inspect.Compat,
-			}, nil
+		if len(req.Profile.DomainSuffixes) == 0 {
+			return nil, errors.New("список доменов пуст")
 		}
-		if !inspect.Passport.PermanentInstalled {
-			break
+	}
+
+	inspect, err := o.InspectWithCompat(ctx, cfg, trust)
+	if err != nil {
+		return nil, err
+	}
+	if inspect.HostKeyChanged != nil {
+		return &WizardResult{Status: "host_key_changed", Summary: "Для продолжения подтвердите ключ SSH", HostKeyChanged: inspect.HostKeyChanged}, nil
+	}
+	if !inspect.Compat.Supported || inspect.Passport.PermanentInstalled {
+		reason := inspect.Compat.Summary
+		if inspect.Passport != nil && inspect.Passport.PermanentInstalled {
+			reason = "На роутере уже установлен UNBLOCK. Для смены сервера используйте диагностику. Для переустановки сохраните домены и прежний профиль, затем отдельно подтвердите удаление."
 		}
-		if updating {
-			return nil, errors.New("предыдущая установка осталась на роутере после удаления")
-		}
-		if !req.InstallPermanent {
-			return &WizardResult{
-				Status:   "unsupported",
-				Summary:  "Тест 60с требует чистой конфигурации. Действующая установка сохранена.",
-				Passport: inspect.Passport,
-				Compat:   inspect.Compat,
-			}, nil
-		}
-		if !inspect.Compat.CanPersist {
-			return &WizardResult{
-				Status:   "unsupported",
-				Summary:  "Условия для обновления постоянной установки не выполнены. Действующая установка сохранена.",
-				Passport: inspect.Passport,
-				Compat:   inspect.Compat,
-			}, nil
-		}
-		o.emit("cleanup", "Удаление предыдущей постоянной конфигурации перед обновлением...", 12)
-		if _, err := o.UninstallPermanent(ctx, cfg, trust); err != nil {
-			return nil, fmt.Errorf("не удалось очистить предыдущую установку: %w", err)
-		}
+		return &WizardResult{Status: "unsupported", Summary: reason, Passport: inspect.Passport, Compat: inspect.Compat}, nil
 	}
 
 	res := &WizardResult{
@@ -205,7 +173,10 @@ func (o *Orchestrator) RunWizard(ctx context.Context, cfg transport.Config, req 
 		Compat:   inspect.Compat,
 	}
 
-	if !req.SkipPilot {
+	if req.SkipPilot {
+		return nil, errors.New("установка без пилота запрещена")
+	}
+	{
 		pilotReq := Request{
 			Profile:     req.Profile,
 			PilotIP:     req.PilotIP,
@@ -224,7 +195,7 @@ func (o *Orchestrator) RunWizard(ctx context.Context, cfg transport.Config, req 
 			pilotRes.Client.During.HTTPSOK &&
 			(!requireEgressChange || (pilotRes.Client.EgressChanged != nil && *pilotRes.Client.EgressChanged)))
 
-		pilotOK := pilotRes.Health.ServiceRunning &&
+		pilotOK := pilotRes.Health.ServiceRunning && pilotRes.Health.DNSOK != nil && *pilotRes.Health.DNSOK &&
 			pilotRes.Health.DirectHTTPSOK != nil && *pilotRes.Health.DirectHTTPSOK &&
 			pilotRes.Health.TunnelHTTPSOK != nil && *pilotRes.Health.TunnelHTTPSOK &&
 			pilotRes.Cleanup != nil && pilotRes.Cleanup.Clean &&
@@ -232,10 +203,12 @@ func (o *Orchestrator) RunWizard(ctx context.Context, cfg transport.Config, req 
 
 		if !pilotOK {
 			res.Status = "pilot_failed"
-			if !clientOK {
-				res.Summary = "Трафик с этого ПК не подтвердил смену внешнего IP или доступ к сайтам (выключите VPN на ПК); постоянная установка отменена"
+			if pilotRes.Cleanup == nil || !pilotRes.Cleanup.Clean {
+				res.Summary = "Откат теста не подтверждён. Дождитесь таймера и проверьте состояние по SSH. Установка отменена."
+			} else if !clientOK {
+				res.Summary = "Трафик с этого ПК не подтвердил смену внешнего IP или доступ к сайтам. Проверьте локальный VPN. Установка отменена."
 			} else {
-				res.Summary = "Тестовый запуск выявил проблему (роутер безопасно откачен); постоянная установка отменена"
+				res.Summary = "Тест выявил проблему. Очистка временных правил подтверждена. Установка отменена."
 			}
 			return res, nil
 		}
@@ -244,16 +217,10 @@ func (o *Orchestrator) RunWizard(ctx context.Context, cfg transport.Config, req 
 			if !inspect.Compat.CanPersist && req.InstallPermanent {
 				res.Summary = "Тест 60с прошёл успешно, но для постоянной установки не хватает места в постоянном разделе"
 			} else {
-				res.Summary = "Тестовый запуск 60с успешно подтвердил работу туннеля, смену IP и чистый откат"
+				res.Summary = "Во время теста работал контрольный HTTPS через туннель. Очистка временных правил подтверждена."
 			}
 			return res, nil
 		}
-	}
-
-	if !req.InstallPermanent {
-		res.Status = "pilot_passed"
-		res.Summary = "Диагностика и проверка завершены"
-		return res, nil
 	}
 
 	o.emit("install", "Постоянная настройка обхода на всю домашнюю сеть...", 85)
@@ -278,6 +245,12 @@ func (o *Orchestrator) installPermanent(ctx context.Context, c wizardSSH, host s
 	p, err := probe.Inspect(ctx, c, host)
 	if err != nil {
 		return nil, err
+	}
+	if p.PermanentInstalled {
+		return nil, errors.New("обнаружена действующая установка. Выполните проверку повторно")
+	}
+	if p.PreferPolicyTUN() && !p.UseScopedPolicyTUN() {
+		return nil, errors.New("невозможно ограничить маршрутизацию TUN правилами роутера")
 	}
 	d, err := o.registry.Resolve(p)
 	if err != nil {
@@ -381,12 +354,22 @@ func (o *Orchestrator) installPermanent(ctx context.Context, c wizardSSH, host s
 		return nil, err
 	}
 
+	// Exclusive creation prevents an existing or concurrently installed directory
+	// from becoming the target of an upload or rollback.
+	if err := checked(ctx, c, "создание отдельного каталога установки", "mkdir -m 700 "+transport.ShellQuote(plan.Directory), nil); err != nil {
+		return nil, errors.New("каталог установки уже занят или недоступен. Проверьте состояние по SSH")
+	}
+	activationStarted := false
 	rollbackOnFail := func(cause error) error {
 		cleanCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		res, err := c.Run(cleanCtx, "sh -s", strings.NewReader(plan.Files["uninstall.sh"]))
+		body := plan.Files["uninstall.sh"]
+		if !activationStarted {
+			body = "set -eu\nBASE=" + transport.ShellQuote(plan.Directory) + "\n" + drivers.RemoveInstallationFiles
+		}
+		res, err := c.Run(cleanCtx, "sh -s", strings.NewReader(body))
 		if err != nil {
-			return errors.Join(cause, fmt.Errorf("откат постоянной установки: %w", err))
+			return errors.Join(cause, errors.New("связь прервана, результат отката неизвестен. Проверьте роутер по SSH"))
 		}
 		if res.ExitCode != 0 {
 			return errors.Join(cause, fmt.Errorf("откат постоянной установки завершился с кодом %d", res.ExitCode))
@@ -427,6 +410,7 @@ func (o *Orchestrator) installPermanent(ctx context.Context, c wizardSSH, host s
 	if err := checked(ctx, c, "проверка конфигурации sing-box", script(plan.Directory, "check.sh"), nil); err != nil {
 		return nil, rollbackOnFail(err)
 	}
+	activationStarted = true
 	if err := checked(ctx, c, "настройка автозапуска", script(plan.Directory, "enable-autostart.sh"), nil); err != nil {
 		return nil, rollbackOnFail(err)
 	}
@@ -445,7 +429,7 @@ func (o *Orchestrator) installPermanent(ctx context.Context, c wizardSSH, host s
 	}
 	health := healthReport(res.Stdout)
 	annotateHealth(ctx, c, &health)
-	if !health.ServiceRunning || (health.DirectHTTPSOK != nil && !*health.DirectHTTPSOK) || (health.TunnelHTTPSOK != nil && !*health.TunnelHTTPSOK) {
+	if !healthyHTTPS(health) || health.DNSOK == nil || !*health.DNSOK {
 		return nil, rollbackOnFail(errors.New("постоянная установка не прошла проверку сети"))
 	}
 
@@ -491,19 +475,30 @@ func (o *Orchestrator) uninstallPermanent(ctx context.Context, c pilotSSH, host 
 	if err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{p.PersistentDir, "/data/unblock", "/etc/unblock", "/opt/etc/unblock", "/jffs/unblock", "/etc/storage/unblock", "/opt/unblock"} {
-		if dir == "" {
-			continue
-		}
-		cmd := fmt.Sprintf("if [ -x %s ]; then %s; fi", script(dir, "uninstall.sh"), script(dir, "uninstall.sh"))
-		if err := checked(ctx, c, "удаление постоянной установки", cmd, nil); err != nil {
+	if !p.IsRoot {
+		return nil, errors.New("для удаления требуется root")
+	}
+	_, readErr := c.ReadFile(ctx, path.Join(p.PersistentDir, "permanent.json"), 64<<10)
+	if errors.Is(readErr, transport.ErrFileMissing) && (p.PilotStatePresent || p.PilotNetworkState == "present") {
+		return nil, errors.New("обнаружены следы теста. Проверьте состояние и отдельно выполните откат пилота")
+	}
+	if readErr == nil {
+		inst, err := readInstall(ctx, c, p)
+		if err != nil {
 			return nil, err
 		}
-	}
-	if p.PilotStatePresent || p.PilotNetworkState == "present" {
-		if res, err := o.rollback(ctx, c, host); err == nil {
-			return res, nil
+		d, err := o.registry.Resolve(p)
+		if err != nil || inst.meta.Driver != d.Name() || inst.meta.AutostartMode != d.AutostartMode(p) || inst.meta.EngineVersion == "" {
+			return nil, errors.New("не удалось подтвердить принадлежность установки этому драйверу")
 		}
+		// Older uninstall scripts could delete the entire directory. Refuse unknown
+		// entries (including interrupted transactions) even for those versions.
+		cmd := "set -eu\nBASE=" + transport.ShellQuote(inst.base) + "\n" + drivers.UninstallGuard + "\nexec " + script(inst.base, "uninstall.sh")
+		if err := checked(ctx, c, "удаление постоянной установки", cmd, nil); err != nil {
+			return nil, fmt.Errorf("удаление не подтверждено. Проверьте каталог и состояние роутера: %w", err)
+		}
+	} else if !errors.Is(readErr, transport.ErrFileMissing) || p.PermanentInstalled {
+		return nil, errors.New("не удалось подтвердить расположение постоянной установки")
 	}
 	if err := checked(ctx, c, "проверка полной очистки", cleanCheck(p), nil); err != nil {
 		return nil, err

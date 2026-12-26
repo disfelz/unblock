@@ -430,7 +430,7 @@ func TestUniversalDriversAndPolicyTUNPlans(t *testing.T) {
 				if !strings.Contains(plan.Files["enable-autostart.sh"], "mv -f \"$BASE/cron.tmp\" /etc/crontabs/root\n        "+reloadCron+"\n    fi") {
 					t.Error("enable must reload cron only after replacing the crontab")
 				}
-				if !strings.Contains(plan.Files["uninstall.sh"], "mv -f /tmp/unblock-cron.tmp /etc/crontabs/root\n    "+reloadCron+"\nfi") {
+				if !strings.Contains(plan.Files["uninstall.sh"], "mv -f \"$BASE/cron.tmp\" /etc/crontabs/root\n    "+reloadCron+"\nfi") {
 					t.Error("uninstall must reload cron only after replacing the crontab")
 				}
 			}
@@ -510,7 +510,7 @@ func TestPermanentMemoryAndHealthScripts(t *testing.T) {
 				!strings.Contains(up, "[ -w /proc/sys/net/ipv4/conf/unblock0/rp_filter ]; then\n    { printf '0\\n' > /proc/sys/net/ipv4/conf/unblock0/rp_filter; } 2>/dev/null || :") {
 				t.Fatal("rp_filter write must be guarded and non-fatal")
 			}
-			if !strings.HasSuffix(plan.Files["uninstall.sh"], "rm -rf \"$BASE\"\nrm -f /tmp/unblock-start.lock\n") {
+			if strings.Contains(plan.Files["uninstall.sh"], "rm -rf") || !strings.HasSuffix(plan.Files["uninstall.sh"], "rmdir \"$BASE\" || exit 81\nrm -f /tmp/unblock-start.lock\n") {
 				t.Fatal("uninstall must remove its lock last")
 			}
 			shell := os.Getenv("UNBLOCK_TEST_SH")

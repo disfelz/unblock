@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,7 +82,9 @@ func readInstalledDomains(ctx context.Context, c domainSSH, p *probe.DevicePassp
 	return installed.readDomains(ctx, c)
 }
 
-func readDomainMetadata(ctx context.Context, c domainSSH, p *probe.DevicePassport) (*installedDomainConfig, error) {
+func readInstall(ctx context.Context, c interface {
+	ReadFile(context.Context, string, int) ([]byte, error)
+}, p *probe.DevicePassport) (*installedDomainConfig, error) {
 	switch p.PersistentDir {
 	case "/data/unblock", "/etc/unblock", "/opt/etc/unblock", "/jffs/unblock", "/etc/storage/unblock", "/opt/unblock":
 	default:
@@ -99,13 +102,35 @@ func readDomainMetadata(ctx context.Context, c domainSSH, p *probe.DevicePasspor
 	if json.Unmarshal(raw, &meta) != nil || meta.Mechanism == "" || meta.Base != "" && meta.Base != base {
 		return nil, errors.New("метаданные постоянной установки повреждены или не совпадают с каталогом")
 	}
+	return &installedDomainConfig{meta: meta, rawMeta: raw, base: base}, nil
+}
+func readDomainMetadata(ctx context.Context, c domainSSH, p *probe.DevicePassport) (*installedDomainConfig, error) {
+	info, err := readInstall(ctx, c, p)
+	if err != nil {
+		return nil, err
+	}
+	meta := info.meta
 	if meta.Mode != "" && meta.Mode != engines.ModeSelective || meta.Preset != "" && meta.Preset != "blocked-only" {
 		return nil, singbox.ErrNotBlockedOnly
 	}
-	return &installedDomainConfig{meta: meta, rawMeta: raw, base: base}, nil
+	return info, nil
+}
+
+type domainSnapshot struct {
+	name    string
+	raw     []byte
+	domains []string
 }
 
 func (i *installedDomainConfig) readDomains(ctx context.Context, c domainSSH) ([]string, error) {
+	snapshot, err := i.readDomainSnapshot(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.domains, nil
+}
+
+func (i *installedDomainConfig) readDomainSnapshot(ctx context.Context, c domainSSH) (*domainSnapshot, error) {
 	for _, name := range []string{"domains.txt", "dnsmasq-unblock.conf", "config.json"} {
 		data, err := c.ReadFile(ctx, path.Join(i.base, name), domainFileLimit)
 		if errors.Is(err, transport.ErrFileMissing) {
@@ -114,9 +139,10 @@ func (i *installedDomainConfig) readDomains(ctx context.Context, c domainSSH) ([
 		if err != nil {
 			return nil, fmt.Errorf("чтение %s: %w", name, err)
 		}
+		var suffixes []string
 		switch name {
 		case "domains.txt":
-			return singbox.NormalizeDomainSuffixes(strings.Fields(string(data)))
+			suffixes, err = singbox.NormalizeDomainSuffixes(strings.Fields(string(data)))
 		case "dnsmasq-unblock.conf":
 			var values []string
 			for _, line := range strings.Split(string(data), "\n") {
@@ -126,15 +152,39 @@ func (i *installedDomainConfig) readDomains(ctx context.Context, c domainSSH) ([
 					}
 				}
 			}
-			return singbox.NormalizeDomainSuffixes(values)
+			suffixes, err = singbox.NormalizeDomainSuffixes(values)
 		case "config.json":
-			return singbox.ReadBlockedDomains(data)
+			suffixes, err = singbox.ReadBlockedDomains(data)
 		}
+		if err != nil {
+			return nil, err
+		}
+		return &domainSnapshot{name: name, raw: data, domains: suffixes}, nil
 	}
 	return nil, errors.New("в установленном UNBLOCK не найден список доменов")
 }
 
+func sameDomainSet(a, b []string) bool {
+	a, b = slices.Clone(a), slices.Clone(b)
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
+}
+
 func (o *Orchestrator) UpdateDomains(ctx context.Context, target transport.Config, values []string) (*UpdateDomainsResult, error) {
+	return o.updateRemoteDomains(ctx, target, values, nil)
+}
+
+// UpdateDomainsChecked requires the exact domain set previously displayed by the GUI.
+func (o *Orchestrator) UpdateDomainsChecked(ctx context.Context, target transport.Config, values, expected []string) (*UpdateDomainsResult, error) {
+	baseline, err := singbox.NormalizeDomainSuffixes(expected)
+	if err != nil {
+		return nil, errors.New("Сначала прочитайте список с роутера")
+	}
+	return o.updateRemoteDomains(ctx, target, values, baseline)
+}
+
+func (o *Orchestrator) updateRemoteDomains(ctx context.Context, target transport.Config, values, expected []string) (*UpdateDomainsResult, error) {
 	suffixes, err := singbox.NormalizeDomainSuffixes(values)
 	if err != nil {
 		return nil, err
@@ -148,10 +198,14 @@ func (o *Orchestrator) UpdateDomains(ctx context.Context, target transport.Confi
 	if err != nil {
 		return nil, err
 	}
-	return o.updateDomains(ctx, c, p, suffixes)
+	return o.updateDomainsWithBaseline(ctx, c, p, suffixes, expected)
 }
 
 func (o *Orchestrator) updateDomains(ctx context.Context, c domainSSH, p *probe.DevicePassport, suffixes []string) (*UpdateDomainsResult, error) {
+	return o.updateDomainsWithBaseline(ctx, c, p, suffixes, nil)
+}
+
+func (o *Orchestrator) updateDomainsWithBaseline(ctx context.Context, c domainSSH, p *probe.DevicePassport, suffixes, expected []string) (*UpdateDomainsResult, error) {
 	i, err := readDomainMetadata(ctx, c, p)
 	if err != nil {
 		return nil, err
@@ -163,6 +217,17 @@ func (o *Orchestrator) updateDomains(ctx context.Context, c domainSSH, p *probe.
 	files := map[string][]byte{
 		"domains.txt.new":         []byte(strings.Join(suffixes, "\n") + "\n"),
 		"permanent.json.expected": i.rawMeta,
+	}
+	if expected != nil {
+		snapshot, err := i.readDomainSnapshot(ctx, c)
+		if err != nil {
+			return nil, err
+		}
+		if !sameDomainSet(snapshot.domains, expected) {
+			return nil, errors.New("Список на роутере изменился. Прочитайте его заново; ничего не записано.")
+		}
+		files["domain-source.name"] = []byte(snapshot.name + "\n")
+		files["domain-source.expected"] = snapshot.raw
 	}
 	dnsDir := ""
 	runBin := path.Join(i.base, "sing-box")
@@ -209,31 +274,17 @@ func (o *Orchestrator) updateDomains(ctx context.Context, c domainSSH, p *probe.
 
 	stage := path.Join(i.base, ".domains-"+rand.Text())
 	o.emit("domains", "Подготовка списка доменов", 25)
-	if err := checked(ctx, c, "подготовка обновления доменов", "mkdir -m 700 "+transport.ShellQuote(stage), nil); err != nil {
+	if err := stageConfiguration(ctx, c, stage, files); err != nil {
 		return nil, err
-	}
-	for name, payload := range files {
-		if err := c.WriteFile(ctx, path.Join(stage, name), payload, "0600", nil); err != nil {
-			var cleanup strings.Builder
-			cleanup.WriteString("rm -f")
-			for file := range files {
-				cleanup.WriteString(" " + script(stage, file))
-			}
-			cleanup.WriteString("\nrmdir " + transport.ShellQuote(stage))
-			cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_, _ = c.Run(cleanCtx, cleanup.String(), nil)
-			return nil, fmt.Errorf("загрузка временных файлов обновления: %w", err)
-		}
 	}
 	o.emit("domains", "Применение списка доменов и проверка службы", 70)
 	res, err := c.Run(ctx, "sh -s", strings.NewReader(drivers.DomainUpdateScript(i.base, stage, runBin, dnsDir, p.TotalRAMMB)))
 	if err != nil {
-		return nil, fmt.Errorf("не удалось получить итог обновления доменов: %w", err)
+		return nil, fmt.Errorf("результат обновления доменов неизвестен. Проверьте роутер и перечитайте список. Ошибка связи: %w", err)
 	}
 	if res.ExitCode != 0 {
 		reason := map[int]string{
-			81: "установка изменилась, занята другой операцией или не прошла проверку владения",
+			81: "установка изменилась, занята или не прошла проверку владения. Прочитайте список заново",
 			82: "новая конфигурация не прошла проверку",
 			83: "не удалось заменить файлы или набор ipset",
 			84: "не удалось перезапустить службу или подтвердить её работу",
@@ -244,6 +295,9 @@ func (o *Orchestrator) updateDomains(ctx context.Context, c domainSSH, p *probe.
 			reason = "ошибка на роутере"
 		}
 		return nil, fmt.Errorf("обновление доменов: %s (код %d)", reason, res.ExitCode)
+	}
+	if !healthReport(res.Stdout).ServiceRunning {
+		return nil, errors.New("результат обновления неизвестен. Проверьте службу и перечитайте список")
 	}
 	o.emit("done", "Список доменов обновлён", 100)
 	return &UpdateDomainsResult{DomainCount: len(suffixes), StaticCIDRCount: len(cidrs), HotReload: i.meta.IpsetMode, Verify: healthReport(res.Stdout)}, nil

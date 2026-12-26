@@ -64,7 +64,7 @@ func autoDial(ctx context.Context, cfg Config, accepted *HostKeyChange, path str
 	var negotiation *ssh.AlgorithmNegotiationError
 	if !cfg.LegacyRSA && errors.As(err, &negotiation) &&
 		negotiation.What == "host key" && slices.Contains(negotiation.RequestedAlgorithms, ssh.KeyAlgoRSA) {
-		return dial(ctx, cfg, true, verify)
+		return nil, errors.New("роутер предлагает устаревший ssh-rsa. Сверьте ключ и явно выберите этот режим для данного устройства")
 	}
 	return client, err
 }
@@ -136,11 +136,34 @@ func trustKey(ctx context.Context, path, host string, observed knownRouter, acce
 		return errors.New(storeError)
 	}
 	writeErr := json.NewEncoder(tmp).Encode(routers)
-	if err := errors.Join(writeErr, tmp.Close()); err != nil {
+	if err := errors.Join(writeErr, tmp.Sync(), tmp.Close()); err != nil {
 		return errors.New(storeError)
 	}
 	if err := os.Rename(tmp.Name(), path); err != nil {
 		return errors.New(storeError)
 	}
 	return nil
+}
+
+// PreviousFingerprint is only a comparison aid for desktop migration. The old
+// catalog was keyed by IP alone, so it cannot authorize a new desktop identity.
+func PreviousFingerprint(host string) string {
+	root, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return previousFingerprint(filepath.Join(root, "UNBLOCK", "known_routers.json"), host)
+}
+
+func previousFingerprint(path, host string) string {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return ""
+	}
+	var old map[string]knownRouter
+	b, err := os.ReadFile(path)
+	if err != nil || json.Unmarshal(b, &old) != nil || !validFingerprint(old[host].Fingerprint) {
+		return ""
+	}
+	return old[host].Fingerprint
 }

@@ -82,7 +82,7 @@ func (o *Orchestrator) Probe(ctx context.Context, cfg transport.Config) (*probe.
 		engine, manifestErr := artifacts.Load()
 		_, archOK := engine.Artifacts[p.UserspaceArch]
 		firewallOK := (p.Firewall == probe.FirewallIptables) || (p.OSType == probe.OSOpenWrt && p.Firewall == probe.FirewallNftables)
-		p.PreparationAvailable = driverErr == nil && manifestErr == nil && archOK && ((p.HasTProxy && firewallOK) || (!p.HasTProxy && p.HasTun))
+		p.PreparationAvailable = driverErr == nil && manifestErr == nil && archOK && ((p.HasTProxy && firewallOK) || p.UseScopedPolicyTUN())
 		p.PilotBlockers = pilotBlockers(p)
 		o.emit("done", "Паспорт получен", 100)
 	}
@@ -100,6 +100,9 @@ func (o *Orchestrator) prepare(ctx context.Context, p *probe.DevicePassport, req
 	}
 	if p.UserspaceArch == "unknown" {
 		return nil, errors.New("архитектура userspace не подтверждена")
+	}
+	if p.PreferPolicyTUN() && !p.UseScopedPolicyTUN() {
+		return nil, errors.New("невозможно ограничить TUN одним LAN-клиентом без ip и поддерживаемого firewall")
 	}
 	if req.PilotIP == "" {
 		req.PilotIP, err = discovery.DetectLocalClientIP(p.Host)

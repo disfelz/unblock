@@ -4,8 +4,8 @@ import {domains} from '../models';
 import {transport} from '../models';
 import {orchestrator} from '../models';
 import {discovery} from '../models';
-import {probe} from '../models';
 import {app} from '../models';
+import {probe} from '../models';
 
 export function AddDomains(arg1:string):Promise<domains.UpdateResult>;
 
@@ -13,25 +13,51 @@ export function ApplySetup(arg1:transport.Config,arg2:orchestrator.Request):Prom
 
 export function Cancel():Promise<void>;
 
+export function CancelUpdate():Promise<void>;
+
+export function CheckEndpoint(arg1:string):Promise<string>;
+
+export function CheckUpdates(arg1:string):Promise<void>;
+
+export function ConfigureUpdates(arg1:boolean,arg2:boolean):Promise<void>;
+
 export function DefaultDomainPreset():Promise<Array<string>>;
+
+export function DeleteProfile(arg1:string):Promise<void>;
 
 export function DetectLocalClientIP(arg1:string):Promise<string>;
 
+export function Diagnose(arg1:transport.Config,arg2:string):Promise<orchestrator.Diagnostic>;
+
 export function Discover():Promise<Array<discovery.Candidate>>;
 
+export function ExportDiagnostics(arg1:app.ReportMetrics):Promise<boolean>;
+
+export function ExportDomains(arg1:Array<string>):Promise<boolean>;
+
 export function FinishAutoSetup():Promise<void>;
+
+export function ForgetPassword(arg1:string):Promise<void>;
 
 export function GetDomains():Promise<Array<string>>;
 
 export function ImportDomainsFile(arg1:boolean):Promise<domains.UpdateResult>;
 
+export function ImportLegacyProfiles():Promise<app.ImportReport>;
+
+export function ImportProfiles(arg1:string,arg2:string,arg3:string):Promise<app.ImportReport>;
+
 export function InspectRouter(arg1:transport.Config,arg2:transport.HostKeyChange):Promise<orchestrator.InspectionResult>;
+
+export function Library():Promise<app.Library>;
 
 export function LoadInstalledDomains(arg1:transport.Config):Promise<Array<string>>;
 
 export function LocalGateway():Promise<string>;
 
 export function PrepareSetup(arg1:orchestrator.Request):Promise<orchestrator.Preparation>;
+
+export function PreviewDomains(arg1:string):Promise<Array<string>>;
 
 export function ProbeRouter(arg1:transport.Config):Promise<probe.DevicePassport>;
 
@@ -47,6 +73,12 @@ export function RunAutoSetup(arg1:string,arg2:string,arg3:app.OptionalOverrides)
 
 export function RunWizard(arg1:string,arg2:string,arg3:app.OptionalOverrides):Promise<orchestrator.WizardResult>;
 
+export function SaveSettings(arg1:app.Settings):Promise<void>;
+
+export function SwitchServer(arg1:transport.Config,arg2:string,arg3:boolean):Promise<orchestrator.HealthReport>;
+
 export function UninstallRouter(arg1:transport.Config,arg2:transport.HostKeyChange):Promise<orchestrator.RollbackResult>;
 
 export function UpdateRouterDomains(arg1:app.UpdateDomainsRequest):Promise<orchestrator.UpdateDomainsResult>;
+
+export function UpdateStatus():Promise<app.UpdateStatus>;

@@ -100,6 +100,9 @@ func TestPinnedSSHAndBoundedSession(t *testing.T) {
 	cfg := Config{Host: "127.0.0.1", Port: listener.Addr().(*net.TCPAddr).Port, Username: "tester", Password: "fixture-password", Fingerprint: "SHA256:" + strings.Repeat("A", 43)}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
+	if key, err := ObserveKey(ctx, cfg); err != nil || key != ssh.FingerprintSHA256(signer.PublicKey()) || auth.Load() != 0 {
+		t.Fatal("host key observation authenticated or returned wrong key")
+	}
 	if bad, err := Dial(ctx, cfg); err == nil {
 		bad.Close()
 		t.Fatal("accepted wrong key")

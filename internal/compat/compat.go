@@ -30,7 +30,7 @@ type Report struct {
 	Tier            string                    `json:"tier"` // full | pilot_only | unsupported
 	Summary         string                    `json:"summary"`
 	DriverName      string                    `json:"driver_name"`
-	Mechanism       string                    `json:"mechanism"` // tun_iptables | tun_nftables | tproxy_nftables | tproxy_iptables | tun | none
+	Mechanism       string                    `json:"mechanism"` // tun_iptables | tun_nftables | tproxy_nftables | tproxy_iptables | none
 	StorageStrategy artifacts.StorageStrategy `json:"storage_strategy,omitempty"`
 	LANInterface    string                    `json:"lan_interface"`
 	Checks          []RequirementCheck        `json:"checks"`
@@ -134,8 +134,8 @@ func Evaluate(p *probe.DevicePassport, driverName string, supportsPermanent bool
 		r.Mechanism = "tproxy_iptables"
 		add(RequirementCheck{ID: "routing", Title: "Перехват трафика", Status: StatusPass, Detail: "TPROXY + iptables + ip готовы"})
 	case p.HasTun && p.HasIP:
-		r.Mechanism = "tun"
-		add(RequirementCheck{ID: "routing", Title: "Перехват трафика", Status: StatusPass, Detail: "Модуль TUN (/dev/net/tun) + ip готовы"})
+		r.Mechanism = "none"
+		add(RequirementCheck{ID: "routing", Title: "Перехват трафика", Status: StatusFail, Detail: "Без iptables или nftables режим TUN может изменить маршруты всей сети. Пилот и установка отключены.", Blocking: true})
 	default:
 		r.Mechanism = "none"
 		add(RequirementCheck{ID: "routing", Title: "Перехват трафика", Status: StatusFail, Detail: fmt.Sprintf("Нет рабочего сочетания TUN/TPROXY + %s + ip", p.Firewall), Blocking: true})

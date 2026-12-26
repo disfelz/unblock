@@ -17,6 +17,10 @@ import (
 )
 
 type Config struct {
+	RouterID    string `json:"router_id,omitempty"`
+	Remember    bool   `json:"remember,omitempty"`
+	Name        string `json:"name,omitempty"`
+	UseLegacy   bool   `json:"use_legacy,omitempty"`
 	Host        string `json:"host"`
 	Port        int    `json:"port"`
 	Username    string `json:"username"`

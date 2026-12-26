@@ -1,11 +1,13 @@
 {
   "name": "unblock-frontend",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.0-rc.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build"
+    "build": "tsc && vite build",
+    "test": "node --test tests/*.test.mjs",
+    "test:ui": "node tests/ui-smoke.cjs dist"
   },
   "dependencies": {
     "react": "^18.3.1",
@@ -15,6 +17,7 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.3",
+    "jsdom": "26.1.0",
     "typescript": "^5.6.3",
     "vite": "^6.0.0"
   }

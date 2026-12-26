@@ -18,7 +18,7 @@ func DomainUpdateScript(base, stage, runBin, dnsDir string, totalRAM int) string
 	}
 	return "#!/bin/sh\nset -eu\numask 077\nPATH=/usr/sbin:/sbin:/usr/bin:/bin\nexport PATH\n" +
 		"BASE=" + transport.ShellQuote(base) + "\nSTAGE=" + transport.ShellQuote(stage) + "\nRUN_BIN=" + transport.ShellQuote(runBin) +
-		"\nFILES=" + transport.ShellQuote(names) + "\n" + domainTransaction + domainMemoryEnv(totalRAM) + body
+		"\nFILES=" + transport.ShellQuote(names) + "\nstrict_checks=0\n" + domainTransaction + domainMemoryEnv(totalRAM) + body
 }
 
 func domainMemoryEnv(ram int) string {
@@ -38,7 +38,7 @@ arm_timeout() {
     timer=$!
 }
 cleanup_upload() {
-    for name in $FILES dnsmasq-live ipset-owned dnsmasq-owned permanent.json.expected config.json.expected; do
+    for name in $FILES dnsmasq-live ipset-owned dnsmasq-owned permanent.json.expected config.json.expected rules-up.sh.expected domain-source.name domain-source.expected; do
         rm -f "$STAGE/$name.new" "$STAGE/$name.prev" "$STAGE/$name"
     done
     rmdir "$STAGE" 2>/dev/null || :
@@ -72,6 +72,20 @@ lock_start() {
 }
 lock_start || exit 81
 cmp -s "$BASE/permanent.json" "$STAGE/permanent.json.expected" || exit 81
+# Guard the authoritative domain source, including fallback priority, under the same lock.
+if [ -e "$STAGE/domain-source.name" ]; then
+    source=$(cat "$STAGE/domain-source.name") || exit 81
+    case "$source" in
+        domains.txt) ;;
+        dnsmasq-unblock.conf) [ ! -e "$BASE/domains.txt" ] && [ ! -L "$BASE/domains.txt" ] || exit 81 ;;
+        config.json)
+            [ ! -e "$BASE/domains.txt" ] && [ ! -L "$BASE/domains.txt" ] || exit 81
+            [ ! -e "$BASE/dnsmasq-unblock.conf" ] && [ ! -L "$BASE/dnsmasq-unblock.conf" ] || exit 81 ;;
+        *) exit 81 ;;
+    esac
+    [ -f "$BASE/$source" ] && [ ! -L "$BASE/$source" ] || exit 81
+    cmp -s "$BASE/$source" "$STAGE/domain-source.expected" || exit 81
+fi
 for name in $FILES; do
     [ -s "$STAGE/$name.new" ] && [ ! -L "$STAGE/$name.new" ] || exit 81
     [ ! -L "$BASE/$name" ] || exit 81
@@ -95,6 +109,11 @@ replace_files() {
 verify_service() {
     verification=$("$BASE/verify.sh" 8>&- 9>&-) || return 1
     printf '%s\n' "$verification" | grep -Fxq 'service_running=1' || return 1
+    if [ "$strict_checks" = 1 ]; then
+        for key in direct_https_ok tunnel_https_ok dns_ok; do
+            printf '%s\n' "$verification" | grep -Fxq "$key=1" || return 1
+        done
+    fi
     if printf '%s\n' "$verification" | grep -Eq '^(direct|tunnel)_https_ok=0$'; then return 1; fi
 }
 `
@@ -114,7 +133,7 @@ restart_service() {
 rollback() {
     lock_start || return 1
     for name in $FILES; do restore_file "$name" || return 1; done
-    restart_service
+    restart_service && verify_service
 }
 arm_timeout
 changed=1

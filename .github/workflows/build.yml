@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -43,10 +44,15 @@ jobs:
       - run: go mod verify
       - run: go vet ./...
       - run: go test -count=1 ./...
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend test
+      - run: npm --prefix frontend run build
+      - run: npm --prefix frontend run test:ui
       - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
       - name: Build GUI and frontend
         run: wails build ${{ matrix.flags }}
       - run: go build -o build/bin/${{ matrix.cli }} ./cmd/unblock-cli
+      # Native WebView2 UI Automation uses an interactive Windows session (REPRO/ACCEPTANCE.md).
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: unblock-${{ runner.os }}-amd64

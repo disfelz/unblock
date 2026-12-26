@@ -1,19 +1,141 @@
 export namespace app {
-	
+
 	export class AutoSetupResult {
 	    pilot?: orchestrator.ApplyResult;
 	    host_key_changed?: transport.HostKeyChange;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new AutoSetupResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.pilot = this.convertValues(source["pilot"], orchestrator.ApplyResult);
 	        this.host_key_changed = this.convertValues(source["host_key_changed"], transport.HostKeyChange);
 	    }
-	
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+	export class ImportReport {
+	    Added: number;
+	    Duplicates: number;
+	    Rejected: string[];
+
+	    static createFrom(source: any = {}) {
+	        return new ImportReport(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.Added = source["Added"];
+	        this.Duplicates = source["Duplicates"];
+	        this.Rejected = source["Rejected"];
+	    }
+	}
+	export class Router {
+	    ID: string;
+	    Name: string;
+	    Host: string;
+	    Port: number;
+	    Username: string;
+	    Fingerprint: string;
+	    LegacyRSA: boolean;
+	    Model: string;
+	    Firmware: string;
+	    Checked: string;
+	    LastStatus: string;
+	    Profile: string;
+	    Preset: string;
+	    Pilot: string;
+	    Upstream: string;
+	    Remembered: boolean;
+	    Session: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new Router(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ID = source["ID"];
+	        this.Name = source["Name"];
+	        this.Host = source["Host"];
+	        this.Port = source["Port"];
+	        this.Username = source["Username"];
+	        this.Fingerprint = source["Fingerprint"];
+	        this.LegacyRSA = source["LegacyRSA"];
+	        this.Model = source["Model"];
+	        this.Firmware = source["Firmware"];
+	        this.Checked = source["Checked"];
+	        this.LastStatus = source["LastStatus"];
+	        this.Profile = source["Profile"];
+	        this.Preset = source["Preset"];
+	        this.Pilot = source["Pilot"];
+	        this.Upstream = source["Upstream"];
+	        this.Remembered = source["Remembered"];
+	        this.Session = source["Session"];
+	    }
+	}
+	export class Server {
+	    ID: string;
+	    Name: string;
+	    Protocol: string;
+	    Host: string;
+	    Port: number;
+	    Unavailable: boolean;
+	    Session: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new Server(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.ID = source["ID"];
+	        this.Name = source["Name"];
+	        this.Protocol = source["Protocol"];
+	        this.Host = source["Host"];
+	        this.Port = source["Port"];
+	        this.Unavailable = source["Unavailable"];
+	        this.Session = source["Session"];
+	    }
+	}
+	export class Library {
+	    Servers: Server[];
+	    Routers: Router[];
+	    Active: string;
+	    Selected: string;
+	    Warning: string;
+
+	    static createFrom(source: any = {}) {
+	        return new Library(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.Servers = this.convertValues(source["Servers"], Server);
+	        this.Routers = this.convertValues(source["Routers"], Router);
+	        this.Active = source["Active"];
+	        this.Selected = source["Selected"];
+	        this.Warning = source["Warning"];
+	    }
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -33,6 +155,8 @@ export namespace app {
 		}
 	}
 	export class OptionalOverrides {
+	    router_id: string;
+	    profile_id: string;
 	    host: string;
 	    port: number;
 	    username: string;
@@ -46,13 +170,15 @@ export namespace app {
 	    fingerprint: string;
 	    legacy_rsa: boolean;
 	    trust?: transport.HostKeyChange;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new OptionalOverrides(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.router_id = source["router_id"];
+	        this.profile_id = source["profile_id"];
 	        this.host = source["host"];
 	        this.port = source["port"];
 	        this.username = source["username"];
@@ -67,7 +193,7 @@ export namespace app {
 	        this.legacy_rsa = source["legacy_rsa"];
 	        this.trust = this.convertValues(source["trust"], transport.HostKeyChange);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -86,9 +212,74 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class ReportMetrics {
+	    Installed: boolean;
+	    Root: boolean;
+	    Tun: boolean;
+	    IPSet: boolean;
+	    RAM: number;
+	    Available?: number;
+	    FreeTmp: number;
+	    FreePersistent: number;
+	    Service?: boolean;
+	    DNS?: boolean;
+	    Direct?: boolean;
+	    Tunnel?: boolean;
+	    TunnelDNS?: boolean;
+	    Rules?: boolean;
+	    Autostart?: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new ReportMetrics(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.Installed = source["Installed"];
+	        this.Root = source["Root"];
+	        this.Tun = source["Tun"];
+	        this.IPSet = source["IPSet"];
+	        this.RAM = source["RAM"];
+	        this.Available = source["Available"];
+	        this.FreeTmp = source["FreeTmp"];
+	        this.FreePersistent = source["FreePersistent"];
+	        this.Service = source["Service"];
+	        this.DNS = source["DNS"];
+	        this.Direct = source["Direct"];
+	        this.Tunnel = source["Tunnel"];
+	        this.TunnelDNS = source["TunnelDNS"];
+	        this.Rules = source["Rules"];
+	        this.Autostart = source["Autostart"];
+	    }
+	}
+
+
+	export class Settings {
+	    RouterID: string;
+	    Profile: string;
+	    Preset: string;
+	    Pilot: string;
+	    Upstream: string;
+	    Name: string;
+
+	    static createFrom(source: any = {}) {
+	        return new Settings(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.RouterID = source["RouterID"];
+	        this.Profile = source["Profile"];
+	        this.Preset = source["Preset"];
+	        this.Pilot = source["Pilot"];
+	        this.Upstream = source["Upstream"];
+	        this.Name = source["Name"];
+	    }
+	}
 	export class UpdateDomainsRequest {
 	    connection: transport.Config;
 	    domains: string[];
+	    expected_domains: string[];
 
 	    static createFrom(source: any = {}) {
 	        return new UpdateDomainsRequest(source);
@@ -98,6 +289,7 @@ export namespace app {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.connection = this.convertValues(source["connection"], transport.Config);
 	        this.domains = source["domains"];
+	        this.expected_domains = source["expected_domains"];
 	    }
 
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -118,20 +310,54 @@ export namespace app {
 		    return a;
 		}
 	}
+	export class UpdateStatus {
+	    current: string;
+	    auto: boolean;
+	    preview: boolean;
+	    version: string;
+	    notes: string;
+	    message: string;
+	    running: boolean;
+	    ready: boolean;
+	    installing: boolean;
+	    progress: number;
+	    disabled: boolean;
+	    trusted: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new UpdateStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.current = source["current"];
+	        this.auto = source["auto"];
+	        this.preview = source["preview"];
+	        this.version = source["version"];
+	        this.notes = source["notes"];
+	        this.message = source["message"];
+	        this.running = source["running"];
+	        this.ready = source["ready"];
+	        this.installing = source["installing"];
+	        this.progress = source["progress"];
+	        this.disabled = source["disabled"];
+	        this.trusted = source["trusted"];
+	    }
+	}
 
 }
 
 export namespace clientcheck {
-	
+
 	export class Measurement {
 	    dns_ok: boolean;
 	    https_ok: boolean;
 	    masked_ipv4?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Measurement(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.dns_ok = source["dns_ok"];
@@ -143,18 +369,18 @@ export namespace clientcheck {
 	    before: Measurement;
 	    during: Measurement;
 	    egress_changed?: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Result(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.before = this.convertValues(source["before"], Measurement);
 	        this.during = this.convertValues(source["during"], Measurement);
 	        this.egress_changed = source["egress_changed"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -177,18 +403,18 @@ export namespace clientcheck {
 }
 
 export namespace compat {
-	
+
 	export class RequirementCheck {
 	    id: string;
 	    title: string;
 	    status: string;
 	    detail: string;
 	    blocking: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new RequirementCheck(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.id = source["id"];
@@ -210,11 +436,11 @@ export namespace compat {
 	    checks: RequirementCheck[];
 	    blockers?: string[];
 	    warnings?: string[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Report(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.supported = source["supported"];
@@ -229,7 +455,7 @@ export namespace compat {
 	        this.blockers = source["blockers"];
 	        this.warnings = source["warnings"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -252,15 +478,15 @@ export namespace compat {
 }
 
 export namespace discovery {
-	
+
 	export class Candidate {
 	    ip: string;
 	    ssh_open: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Candidate(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.ip = source["ip"];
@@ -271,7 +497,7 @@ export namespace discovery {
 }
 
 export namespace domains {
-	
+
 	export class UpdateResult {
 	    domains: string[];
 	    added: number;
@@ -279,11 +505,11 @@ export namespace domains {
 	    invalid?: string[];
 	    total: number;
 	    cancelled?: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new UpdateResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.domains = source["domains"];
@@ -298,7 +524,7 @@ export namespace domains {
 }
 
 export namespace drivers {
-	
+
 	export class Plan {
 	    driver: string;
 	    directory: string;
@@ -310,11 +536,11 @@ export namespace drivers {
 	    pilot_only: boolean;
 	    permanent: boolean;
 	    autostart_mode?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Plan(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.driver = source["driver"];
@@ -333,7 +559,7 @@ export namespace drivers {
 }
 
 export namespace engines {
-	
+
 	export class ConfigRequest {
 	    mode: string;
 	    proxy_uri: string;
@@ -342,11 +568,11 @@ export namespace engines {
 	    preset: string;
 	    domain_suffixes: string[];
 	    tproxy_port: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ConfigRequest(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.mode = source["mode"];
@@ -362,7 +588,23 @@ export namespace engines {
 }
 
 export namespace orchestrator {
-	
+
+	export class AddressCheck {
+	    Address: string;
+	    IPSet?: boolean;
+	    Route: string;
+
+	    static createFrom(source: any = {}) {
+	        return new AddressCheck(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.Address = source["Address"];
+	        this.IPSet = source["IPSet"];
+	        this.Route = source["Route"];
+	    }
+	}
 	export class HealthReport {
 	    service_running: boolean;
 	    dns_ok?: boolean;
@@ -373,11 +615,11 @@ export namespace orchestrator {
 	    tunnel_https_ok?: boolean;
 	    probe_codes?: Record<string, string>;
 	    raw_details: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new HealthReport(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.service_running = source["service_running"];
@@ -395,11 +637,11 @@ export namespace orchestrator {
 	    status: string;
 	    clean: boolean;
 	    remote_dir?: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new RollbackResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.status = source["status"];
@@ -420,11 +662,11 @@ export namespace orchestrator {
 	    expires_at: string;
 	    health: HealthReport;
 	    warnings?: string[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new ApplyResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.pilot_ip = source["pilot_ip"];
@@ -440,7 +682,7 @@ export namespace orchestrator {
 	        this.health = this.convertValues(source["health"], HealthReport);
 	        this.warnings = source["warnings"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -459,23 +701,71 @@ export namespace orchestrator {
 		    return a;
 		}
 	}
-	
+	export class Diagnostic {
+	    Engine: string;
+	    Mechanism: string;
+	    Rules?: boolean;
+	    Autostart?: boolean;
+	    Config?: boolean;
+	    Health?: HealthReport;
+	    Domain: string;
+	    Matches?: boolean;
+	    IPSetMode: boolean;
+	    Addresses: AddressCheck[];
+
+	    static createFrom(source: any = {}) {
+	        return new Diagnostic(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.Engine = source["Engine"];
+	        this.Mechanism = source["Mechanism"];
+	        this.Rules = source["Rules"];
+	        this.Autostart = source["Autostart"];
+	        this.Config = source["Config"];
+	        this.Health = this.convertValues(source["Health"], HealthReport);
+	        this.Domain = source["Domain"];
+	        this.Matches = source["Matches"];
+	        this.IPSetMode = source["IPSetMode"];
+	        this.Addresses = this.convertValues(source["Addresses"], AddressCheck);
+	    }
+
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
+	}
+
 	export class InspectionResult {
 	    passport?: probe.DevicePassport;
 	    compat: compat.Report;
 	    host_key_changed?: transport.HostKeyChange;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new InspectionResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.passport = this.convertValues(source["passport"], probe.DevicePassport);
 	        this.compat = this.convertValues(source["compat"], compat.Report);
 	        this.host_key_changed = this.convertValues(source["host_key_changed"], transport.HostKeyChange);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -503,11 +793,11 @@ export namespace orchestrator {
 	    lan_interface: string;
 	    backup_dir?: string;
 	    health: HealthReport;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new PermanentResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.installed = source["installed"];
@@ -519,7 +809,7 @@ export namespace orchestrator {
 	        this.backup_dir = source["backup_dir"];
 	        this.health = this.convertValues(source["health"], HealthReport);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -545,11 +835,11 @@ export namespace orchestrator {
 	    config_bytes: number;
 	    status: string;
 	    warnings?: string[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Preparation(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.plan = this.convertValues(source["plan"], drivers.Plan);
@@ -559,7 +849,7 @@ export namespace orchestrator {
 	        this.status = source["status"];
 	        this.warnings = source["warnings"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -584,11 +874,11 @@ export namespace orchestrator {
 	    fetch_binary: boolean;
 	    wait_cleanup: boolean;
 	    confirmed: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Request(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.profile = this.convertValues(source["profile"], engines.ConfigRequest);
@@ -597,7 +887,7 @@ export namespace orchestrator {
 	        this.wait_cleanup = source["wait_cleanup"];
 	        this.confirmed = source["confirmed"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -616,7 +906,7 @@ export namespace orchestrator {
 		    return a;
 		}
 	}
-	
+
 	export class UpdateDomainsResult {
 	    domain_count: number;
 	    static_cidr_count: number;
@@ -661,11 +951,11 @@ export namespace orchestrator {
 	    pilot?: ApplyResult;
 	    permanent?: PermanentResult;
 	    host_key_changed?: transport.HostKeyChange;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new WizardResult(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.status = source["status"];
@@ -676,7 +966,7 @@ export namespace orchestrator {
 	        this.permanent = this.convertValues(source["permanent"], PermanentResult);
 	        this.host_key_changed = this.convertValues(source["host_key_changed"], transport.HostKeyChange);
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -699,16 +989,16 @@ export namespace orchestrator {
 }
 
 export namespace probe {
-	
+
 	export class PilotNetworkEvidence {
 	    rule: string;
 	    route: string;
 	    firewall: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new PilotNetworkEvidence(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.rule = source["rule"];
@@ -720,11 +1010,11 @@ export namespace probe {
 	    pid: number;
 	    role: string;
 	    start_ticks?: number;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new PilotLockHolder(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.pid = source["pid"];
@@ -748,6 +1038,7 @@ export namespace probe {
 	    tmp_free_mb: number;
 	    existing_persistent_mb?: number;
 	    existing_tmp_mb?: number;
+	    available_ram_mb?: number;
 	    total_ram_mb: number;
 	    has_tun: boolean;
 	    has_tproxy: boolean;
@@ -779,11 +1070,11 @@ export namespace probe {
 	    pilot_state_present: boolean;
 	    pilot_blockers?: string[];
 	    warnings?: string[];
-	
+
 	    static createFrom(source: any = {}) {
 	        return new DevicePassport(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.host = source["host"];
@@ -801,6 +1092,7 @@ export namespace probe {
 	        this.tmp_free_mb = source["tmp_free_mb"];
 	        this.existing_persistent_mb = source["existing_persistent_mb"];
 	        this.existing_tmp_mb = source["existing_tmp_mb"];
+	        this.available_ram_mb = source["available_ram_mb"];
 	        this.total_ram_mb = source["total_ram_mb"];
 	        this.has_tun = source["has_tun"];
 	        this.has_tproxy = source["has_tproxy"];
@@ -833,7 +1125,7 @@ export namespace probe {
 	        this.pilot_blockers = source["pilot_blockers"];
 	        this.warnings = source["warnings"];
 	    }
-	
+
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
 		    if (!a) {
 		        return a;
@@ -852,26 +1144,34 @@ export namespace probe {
 		    return a;
 		}
 	}
-	
+
 
 }
 
 export namespace transport {
-	
+
 	export class Config {
+	    router_id?: string;
+	    remember?: boolean;
+	    name?: string;
+	    use_legacy?: boolean;
 	    host: string;
 	    port: number;
 	    username: string;
 	    password: string;
 	    fingerprint: string;
 	    legacyRSA: boolean;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.router_id = source["router_id"];
+	        this.remember = source["remember"];
+	        this.name = source["name"];
+	        this.use_legacy = source["use_legacy"];
 	        this.host = source["host"];
 	        this.port = source["port"];
 	        this.username = source["username"];
@@ -884,11 +1184,11 @@ export namespace transport {
 	    host: string;
 	    old_fingerprint: string;
 	    new_fingerprint: string;
-	
+
 	    static createFrom(source: any = {}) {
 	        return new HostKeyChange(source);
 	    }
-	
+
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.host = source["host"];

@@ -375,9 +375,7 @@ if [ "$RUN_BIN" != "$BASE/sing-box" ]; then
     rm -f "$RUN_BIN" "$RUN_BIN.tmp"
     rmdir "${RUN_BIN%/*}" 2>/dev/null || :
 fi
-rm -rf "$BASE"
-rm -f /tmp/unblock-start.lock
-`
+` + RemoveInstallationFiles + "rm -f /tmp/unblock-start.lock\n"
 	return plan, nil
 }
 
@@ -448,6 +446,9 @@ func autostartScripts(mode, base, gcEnv string) (enable, disable string) {
 	case "miwifi_uci":
 		// MiWiFi persists both /etc/config/firewall (UCI) and /etc/crontabs/root (/data/etc/crontabs/root).
 		enable = `
+if uci -q get firewall.unblock_autostart >/dev/null 2>&1; then
+    [ "$(uci -q get firewall.unblock_autostart.path)" = "$BASE/start.sh" ] || exit 81
+fi
 uci set firewall.unblock_autostart=include
 uci set firewall.unblock_autostart.type=script
 uci set firewall.unblock_autostart.path="$BASE/start.sh"
@@ -464,18 +465,22 @@ if [ -f /etc/crontabs/root ]; then
 fi
 `
 		disable = `
-if command -v uci >/dev/null 2>&1; then
+if command -v uci >/dev/null 2>&1 && [ "$(uci -q get firewall.unblock_autostart.path)" = "$BASE/start.sh" ]; then
     uci delete firewall.unblock_autostart 2>/dev/null || :
     uci commit firewall 2>/dev/null || :
 fi
-if [ -f /etc/crontabs/root ] && grep -Fq '# unblock-autostart' /etc/crontabs/root; then
-    grep -Fv '# unblock-autostart' /etc/crontabs/root > /tmp/unblock-cron.tmp || :
-    mv -f /tmp/unblock-cron.tmp /etc/crontabs/root
+entry="* * * * * /bin/sh $BASE/start.sh >/dev/null 2>&1 # unblock-autostart"
+if [ -f /etc/crontabs/root ] && grep -Fxq "$entry" /etc/crontabs/root; then
+    [ ! -L /etc/crontabs/root ] && [ ! -L "$BASE/cron.tmp" ] || exit 81
+    cp -p /etc/crontabs/root "$BASE/cron.tmp"
+    grep -Fxv "$entry" /etc/crontabs/root > "$BASE/cron.tmp" || [ "$?" = 1 ] || exit 81
+    mv -f "$BASE/cron.tmp" /etc/crontabs/root
     /etc/init.d/cron restart 2>/dev/null || killall -HUP crond 2>/dev/null || :
 fi
 `
 	case "openwrt_procd":
 		enable = fmt.Sprintf(`
+[ ! -e /etc/init.d/unblock ] && [ ! -L /etc/init.d/unblock ] || exit 81
 cat > /etc/init.d/unblock <<'UNBLOCK_PROCD'
 #!/bin/sh /etc/rc.common
 START=95
@@ -498,7 +503,7 @@ chmod 0755 /etc/init.d/unblock
 /etc/init.d/unblock enable
 `, transport.ShellQuote(base), gcEnv)
 		disable = `
-if [ -x /etc/init.d/unblock ]; then
+if [ -x /etc/init.d/unblock ] && [ ! -L /etc/init.d/unblock ] && grep -Fxq "BASE='$BASE'" /etc/init.d/unblock; then
     /etc/init.d/unblock stop 2>/dev/null || :
     /etc/init.d/unblock disable 2>/dev/null || :
     rm -f /etc/init.d/unblock
@@ -506,6 +511,7 @@ fi
 `
 	case "entware_init":
 		enable = fmt.Sprintf(`
+[ ! -e /opt/etc/init.d/S99unblock ] && [ ! -L /opt/etc/init.d/S99unblock ] || exit 81
 cat > /opt/etc/init.d/S99unblock <<'UNBLOCK_ENTWARE'
 #!/bin/sh
 BASE=%s
@@ -519,7 +525,7 @@ UNBLOCK_ENTWARE
 chmod 0755 /opt/etc/init.d/S99unblock
 `, transport.ShellQuote(base))
 		disable = `
-if [ -x /opt/etc/init.d/S99unblock ]; then
+if [ -x /opt/etc/init.d/S99unblock ] && [ ! -L /opt/etc/init.d/S99unblock ] && grep -Fxq "BASE='$BASE'" /opt/etc/init.d/S99unblock; then
     /opt/etc/init.d/S99unblock stop 2>/dev/null || :
     rm -f /opt/etc/init.d/S99unblock
 fi
@@ -535,13 +541,14 @@ chmod 0755 /jffs/scripts/services-start
 `
 		disable = `
 if [ -f /jffs/scripts/services-start ]; then
-    grep -Fv '# unblock-autostart' /jffs/scripts/services-start > /jffs/scripts/services-start.tmp || :
+    grep -Fxv "$BASE/start.sh # unblock-autostart" /jffs/scripts/services-start > /jffs/scripts/services-start.tmp || :
     mv /jffs/scripts/services-start.tmp /jffs/scripts/services-start
     chmod 0755 /jffs/scripts/services-start
 fi
 `
 	case "generic_systemd":
 		enable = fmt.Sprintf(`
+[ ! -e /etc/systemd/system/unblock.service ] && [ ! -L /etc/systemd/system/unblock.service ] || exit 81
 cat > /etc/systemd/system/unblock.service <<'UNBLOCK_UNIT'
 [Unit]
 Description=UNBLOCK Router Routing Service
@@ -560,7 +567,7 @@ systemctl daemon-reload
 systemctl enable unblock.service
 `, base, base)
 		disable = `
-if command -v systemctl >/dev/null 2>&1; then
+if [ ! -L /etc/systemd/system/unblock.service ] && grep -Fxq "ExecStart=$BASE/start.sh" /etc/systemd/system/unblock.service && command -v systemctl >/dev/null 2>&1; then
     systemctl stop unblock.service 2>/dev/null || :
     systemctl disable unblock.service 2>/dev/null || :
     rm -f /etc/systemd/system/unblock.service
@@ -577,7 +584,7 @@ chmod 0755 /etc/rc.local
 `
 		disable = `
 if [ -f /etc/rc.local ]; then
-    grep -Fv '# unblock-autostart' /etc/rc.local > /etc/rc.local.tmp || :
+    grep -Fxv "$BASE/start.sh # unblock-autostart" /etc/rc.local > /etc/rc.local.tmp || :
     mv /etc/rc.local.tmp /etc/rc.local
     chmod 0755 /etc/rc.local
 fi
@@ -1091,4 +1098,30 @@ case "${1:-}" in
         ;;
     *) exit 2 ;;
 esac
+`
+
+// Keep the list explicit: a backup or foreign file is never a cleanup target.
+const installedFiles = "config.json permanent.json domains.txt dnsmasq-unblock.conf ipset-static.restore stop.sh rules-down.sh rules-up.sh check.sh start.sh verify.sh enable-autostart.sh uninstall.sh sing-box sing-box.gz sing-box.pid rules-owned route-owned rule-owned chain-owned dnsmasq-owned ipset-owned .domains-update.lock cron.tmp"
+
+const RemoveInstallationFiles = "for name in " + installedFiles + `; do
+    rm -f "$BASE/$name" || exit 81
+done
+rmdir "$BASE" || exit 81
+`
+const UninstallGuard = `
+[ ! -e /tmp/unblock-lease-v1 ] && [ ! -L /tmp/unblock-lease-v1 ] || exit 81
+[ -d "$BASE" ] && [ ! -L "$BASE" ] && [ -f "$BASE/permanent.json" ] && [ -x "$BASE/uninstall.sh" ] || exit 81
+[ ! -L "$BASE/.domains-update.lock" ] || exit 81
+exec 8>>"$BASE/.domains-update.lock"
+flock -n -x 8 || exit 81
+for item in "$BASE"/* "$BASE"/.[!.]* "$BASE"/..?*; do
+    [ ! -L "$item" ] || exit 81
+    [ -e "$item" ] || continue
+    [ -f "$item" ] || exit 81
+    owned=0
+    for name in ` + installedFiles + `; do
+        if [ "$item" = "$BASE/$name" ]; then owned=1; break; fi
+    done
+    [ "$owned" = 1 ] || exit 81
+done
 `

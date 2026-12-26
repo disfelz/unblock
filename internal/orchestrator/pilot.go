@@ -287,6 +287,9 @@ func pilotBlockers(p *probe.DevicePassport) []string {
 	if p.UserspaceArch == "unknown" {
 		blockers = append(blockers, "не подтверждена ELF-архитектура userspace")
 	}
+	if p.PreferPolicyTUN() && !p.UseScopedPolicyTUN() {
+		blockers = append(blockers, "нельзя ограничить TUN одним клиентом без ip и поддерживаемого firewall (iptables или nftables)")
+	}
 	if !p.HasTProxy && !p.HasTun {
 		blockers = append(blockers, "не обнаружены TPROXY и TUN")
 	}

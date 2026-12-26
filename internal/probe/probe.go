@@ -70,6 +70,7 @@ type DevicePassport struct {
 	TmpFreeMB            int                  `json:"tmp_free_mb"`
 	ExistingPersistentMB int                  `json:"existing_persistent_mb,omitempty"`
 	ExistingTmpMB        int                  `json:"existing_tmp_mb,omitempty"`
+	AvailableRAMMB       *int                 `json:"available_ram_mb,omitempty"`
 	TotalRAMMB           int                  `json:"total_ram_mb"`
 	HasTun               bool                 `json:"has_tun"`
 	HasTProxy            bool                 `json:"has_tproxy"`
@@ -145,6 +146,7 @@ echo "===NVRAM_MODEL==="; nvram get model 2>/dev/null || nvram get productid 2>/
 echo "===BOARD_NAME==="; cat /tmp/sysinfo/board_name 2>/dev/null || hostname 2>/dev/null
 echo "===ENTWARE==="; [ -f /opt/etc/entware_release ] && cat /opt/etc/entware_release 2>/dev/null || ([ -d /opt/etc/init.d ] && echo "entware")
 echo "===ASUSWRT==="; ([ -d /jffs/scripts ] && echo "jffs") || ([ -d /etc/storage ] && command -v nvram >/dev/null 2>&1 && echo "padavan")
+echo "===MEMAVAILABLE==="; awk '/^MemAvailable:/ {print $2}' /proc/meminfo 2>/dev/null
 echo "===MEMTOTAL==="; awk '/MemTotal/ {print $2}' /proc/meminfo 2>/dev/null
 echo "===DF_DATA==="; df -k /data 2>/dev/null | tail -n 1
 echo "===DF_OVERLAY==="; df -k /overlay 2>/dev/null | tail -n 1
@@ -457,6 +459,10 @@ func Parse(host, output string) (*DevicePassport, error) {
 	if p.PermanentInstalled {
 		p.ExistingPersistentMB = parseDirectoryMB(sections["EXISTING_PERSISTENT"], p.PersistentDir)
 		p.ExistingTmpMB = parseDirectoryMB(sections["EXISTING_TMP"], "/tmp/unblock-bin")
+	}
+	if kb, err := strconv.Atoi(strings.TrimSpace(sections["MEMAVAILABLE"])); err == nil && kb >= 0 {
+		mb := kb / 1024
+		p.AvailableRAMMB = &mb
 	}
 	if kb, err := strconv.Atoi(strings.TrimSpace(sections["MEMTOTAL"])); err == nil {
 		p.TotalRAMMB = kb / 1024

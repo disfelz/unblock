@@ -3,12 +3,14 @@ package domains
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/disfelz/unblock/manifests"
@@ -43,13 +45,18 @@ func Normalize(raw string) (string, bool) {
 		return "", false
 	}
 	if strings.Contains(s, "://") {
-		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
-			s = u.Hostname()
+		u, err := url.Parse(s)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || u.Hostname() == "" {
+			return "", false
 		}
+		s = u.Host
 	} else if idx := strings.IndexAny(s, "/?#"); idx >= 0 {
 		s = s[:idx]
 	}
-	if host, _, err := net.SplitHostPort(s); err == nil && host != "" {
+	if host, port, err := net.SplitHostPort(s); err == nil && host != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return "", false
+		}
 		s = host
 	}
 	s = strings.ToLower(strings.TrimSpace(s))
@@ -66,7 +73,7 @@ func ValidDomain(s string) bool {
 	if s == "" || len(s) > 253 || !strings.Contains(s, ".") {
 		return false
 	}
-	if _, err := netip.ParseAddr(s); err == nil {
+	if _, err := netip.ParseAddr(s); err == nil || strings.Trim(s, "0123456789.") == "" {
 		return false
 	}
 	for _, label := range strings.Split(s, ".") {
@@ -159,16 +166,26 @@ func (s *Store) Path() string { return s.path }
 
 // Load returns the saved domain list, initializing it from the embedded list-general.txt on first run.
 func (s *Store) Load() ([]string, error) {
-	data, err := os.ReadFile(s.path)
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	return s.load()
+}
+func (s *Store) load() ([]string, error) {
+	data, err := readBounded(s.path, MaxDomains*255)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			def := DefaultList()
-			_ = s.write(def)
-			return def, nil
+			return def, s.write(def)
 		}
 		return nil, err
 	}
-	valid, _ := ParseText(string(data))
+	valid, bad := ParseText(string(data))
+	if len(bad) > 0 || len(valid) > MaxDomains || len(valid) == 0 {
+		return nil, errors.New("повреждён domains.txt. Сохраните копию и исправьте список перед продолжением")
+	}
 	if valid == nil {
 		valid = []string{}
 	}
@@ -177,7 +194,15 @@ func (s *Store) Load() ([]string, error) {
 
 // Save normalizes, deduplicates, and writes the domain list atomically.
 func (s *Store) Save(list []string) ([]string, error) {
-	valid, _ := ParseText(strings.Join(list, "\n"))
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	valid, bad := ParseText(strings.Join(list, "\n"))
+	if len(bad) > 0 || len(valid) == 0 {
+		return nil, errors.New("нужен непустой список без ошибок")
+	}
 	if len(valid) > MaxDomains {
 		return nil, fmt.Errorf("список доменов превышает лимит (%d)", MaxDomains)
 	}
@@ -192,7 +217,15 @@ func (s *Store) Save(list []string) ([]string, error) {
 
 // Add parses raw text and appends unique valid domains to the saved list.
 func (s *Store) Add(raw string) (UpdateResult, error) {
-	current, err := s.Load()
+	if len(raw) > maxImportBytes {
+		return UpdateResult{}, errors.New("список превышает 1 МиБ")
+	}
+	unlock, err := s.lock()
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	defer unlock()
+	current, err := s.load()
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -236,6 +269,14 @@ func (s *Store) Add(raw string) (UpdateResult, error) {
 // Replace overwrites the saved list with parsed domains from raw text.
 func (s *Store) Replace(raw string) (UpdateResult, error) {
 	incoming, invalid := ParseText(raw)
+	if len(raw) > MaxDomains*255 || len(invalid) > 0 {
+		return UpdateResult{}, errors.New("замена отменена. Исправьте ошибки в списке")
+	}
+	unlock, err := s.lock()
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	defer unlock()
 	if len(incoming) == 0 {
 		return UpdateResult{}, errors.New("не найдено ни одного корректного домена")
 	}
@@ -259,7 +300,12 @@ func (s *Store) Remove(domain string) ([]string, error) {
 	if !ok {
 		target = strings.ToLower(strings.TrimSpace(domain))
 	}
-	current, err := s.Load()
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	current, err := s.load()
 	if err != nil {
 		return nil, err
 	}
@@ -269,6 +315,9 @@ func (s *Store) Remove(domain string) ([]string, error) {
 			next = append(next, d)
 		}
 	}
+	if len(next) == 0 {
+		return nil, errors.New("нельзя удалить последний домен")
+	}
 	if err := s.write(next); err != nil {
 		return nil, err
 	}
@@ -277,6 +326,11 @@ func (s *Store) Remove(domain string) ([]string, error) {
 
 // ResetDefault restores the pre-installed list-general.txt and persists it.
 func (s *Store) ResetDefault() ([]string, error) {
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	def := DefaultList()
 	if err := s.write(def); err != nil {
 		return nil, err
@@ -286,14 +340,7 @@ func (s *Store) ResetDefault() ([]string, error) {
 
 // ImportFile reads a .txt domain list from disk and either merges or replaces the active list.
 func (s *Store) ImportFile(filePath string, replace bool) (UpdateResult, error) {
-	info, err := os.Stat(filePath)
-	if err != nil {
-		return UpdateResult{}, err
-	}
-	if info.Size() > maxImportBytes {
-		return UpdateResult{}, errors.New("файл списка доменов слишком большой (максимум 1 МиБ)")
-	}
-	data, err := os.ReadFile(filePath)
+	data, err := ReadImport(filePath)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -311,13 +358,60 @@ func (s *Store) write(list []string) error {
 	if len(list) > 0 {
 		body = strings.Join(list, "\n") + "\n"
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, []byte(body), 0600); err != nil {
+	return AtomicWrite(s.path, []byte(body))
+}
+
+func ReadImport(path string) ([]byte, error) { return readBounded(path, maxImportBytes) }
+func readBounded(path string, max int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > max {
+		return nil, errors.New("нужен обычный TXT-файл в пределах лимита")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, max+1))
+	if int64(len(data)) > max {
+		return nil, errors.New("слишком большой список доменов")
+	}
+	return data, err
+}
+
+func AtomicWrite(name string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(name), ".unblock-*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
 		return err
 	}
-	return nil
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), name)
+}
+
+func (s *Store) lock() (func(), error) {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(s.path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err = lockFile(f); err != nil {
+		f.Close()
+		return nil, errors.New("список доменов занят. Повторите операцию")
+	}
+	return func() { f.Close() }, nil
 }

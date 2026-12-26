@@ -20,6 +20,7 @@ import (
 	"github.com/disfelz/unblock/internal/engines/singbox"
 	"github.com/disfelz/unblock/internal/orchestrator"
 	"github.com/disfelz/unblock/internal/transport"
+	"github.com/disfelz/unblock/internal/version"
 	"golang.org/x/term"
 )
 
@@ -43,6 +44,9 @@ func run() error {
 	out := json.NewEncoder(os.Stdout)
 	out.SetIndent("", "  ")
 	switch sub {
+	case "version", "--version":
+		fmt.Println(version.Current)
+		return nil
 	case "discover":
 		return out.Encode(discovery.DiscoverRouters(ctx))
 	case "check", "probe", "prepare", "wizard", "auto", "apply", "update-domains", "uninstall", "rollback", "rollback-route", "rollback-locked":
@@ -61,12 +65,14 @@ func run() error {
 	fromStdin := flags.Bool("stdin", false, "читать пароль и профиль из stdin")
 	mode := flags.String("mode", "selective", "selective | global")
 	preset := flags.String("preset", "ru-direct", "ru-direct | blocked-only; для update-domains: default")
+	merge := flags.Bool("merge", false, "update-domains: дополнить текущий список")
+	preview := flags.Bool("preview", false, "update-domains: показать изменения без записи")
 	domainsFlag := flags.String("domains", "", "доменные суффиксы через запятую")
 	domainsFile := flags.String("domains-file", "", "путь к .txt файлу со списком доменов")
 	upstream := flags.String("upstream-ip", "", "ручное переопределение IPv4 upstream")
 	pilot := flags.String("pilot-ip", "", "IPv4 пилотного LAN-устройства (по умолчанию адрес этого ПК)")
 	waitCleanup := flags.Bool("wait-cleanup", false, "дождаться автоотката и подтвердить чистое состояние")
-	permanent := flags.Bool("permanent", true, "для wizard: установить навсегда на всю сеть после успешного теста 60с")
+	permanent := flags.Bool("permanent", false, "для wizard: установить навсегда на всю сеть после успешного теста 60с")
 	testOnly := flags.Bool("test-only", false, "для wizard: выполнить только безопасный тест 60с без постоянной установки")
 	wireguard := flags.Bool("wireguard", false, "WireGuard из stdin после строки с паролем")
 	fetch := flags.Bool("fetch", false, "скачать и проверить бинарник на ПК")
@@ -83,6 +89,9 @@ func run() error {
 			return nil
 		}
 		return errors.New("недопустимый параметр. Справка доступна с --help")
+	}
+	if sub != "update-domains" && (*merge || *preview) {
+		return errors.New("--merge и --preview доступны только для update-domains")
 	}
 	if sub == "apply" && !*confirm {
 		return errors.New("для apply требуется --confirm-pilot")
@@ -174,19 +183,19 @@ func run() error {
 
 	var domainList []string
 	if strings.TrimSpace(*domainsFile) != "" {
-		data, err := os.ReadFile(*domainsFile)
+		data, err := domains.ReadImport(*domainsFile)
 		if err != nil {
 			return fmt.Errorf("чтение файла доменов: %w", err)
 		}
 		parsed, invalid := domains.ParseText(string(data))
-		if sub == "update-domains" && len(invalid) != 0 {
+		if len(invalid) != 0 {
 			return errors.New("файл содержит недопустимые домены")
 		}
 		domainList = append(domainList, parsed...)
 	}
 	if strings.TrimSpace(*domainsFlag) != "" {
 		parsed, invalid := domains.ParseText(*domainsFlag)
-		if sub == "update-domains" && len(invalid) != 0 {
+		if len(invalid) != 0 {
 			return errors.New("список содержит недопустимые домены")
 		}
 		domainList = append(domainList, parsed...)
@@ -198,20 +207,34 @@ func run() error {
 			}
 			domainList = domains.DefaultList()
 		}
-		result, err := o.UpdateDomains(ctx, cfg, domainList)
+		current, err := o.ReadInstalledDomains(ctx, cfg)
+		if err != nil {
+			return err
+		}
+		delta, err := domains.Preview(current, domainList, *merge)
+		if err != nil {
+			return err
+		}
+		if *preview {
+			return out.Encode(delta)
+		}
+		result, err := o.UpdateDomainsChecked(ctx, cfg, delta.Domains, current)
 		if err != nil {
 			return err
 		}
 		return out.Encode(result)
 	}
 	if *mode == "selective" && *preset == "blocked-only" && len(domainList) == 0 {
-		if store, err := domains.DefaultStore(); err == nil {
-			if loaded, err := store.Load(); err == nil && len(loaded) > 0 {
-				domainList = loaded
-			}
+		store, err := domains.DefaultStore()
+		if err != nil {
+			return err
+		}
+		domainList, err = store.Load()
+		if err != nil {
+			return err
 		}
 		if len(domainList) == 0 {
-			domainList = domains.DefaultList()
+			return errors.New("список доменов пуст")
 		}
 	}
 	profile := engines.ConfigRequest{

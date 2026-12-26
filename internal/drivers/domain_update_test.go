@@ -19,11 +19,13 @@ func TestDomainUpdateTransaction(t *testing.T) {
 		t.Skip("POSIX shell unavailable")
 	}
 	for _, tc := range []struct {
-		name      string
-		hot, fail bool
+		name             string
+		hot, fail, stale bool
 	}{
-		{"ipset-swap", true, false}, {"ipset-dns-restart-rollback", true, true},
-		{"classic-restart", false, false}, {"classic-restart-rollback", false, true},
+		{"ipset-swap", true, false, false}, {"ipset-dns-restart-rollback", true, true, false},
+		{"ipset-stale-domain", true, false, true},
+		{"classic-restart", false, false, false}, {"classic-restart-rollback", false, true, false},
+		{"classic-stale-domain", false, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -50,6 +52,11 @@ func TestDomainUpdateTransaction(t *testing.T) {
 			write("stage/permanent.json.expected", "old metadata\n")
 			write("stage/permanent.json.new", "new metadata\n")
 			write("stage/domains.txt.new", "new.example\n")
+			write("stage/domain-source.name", "domains.txt\n")
+			write("stage/domain-source.expected", "old.example\n")
+			if tc.stale {
+				write("domains.txt", "external.example\n")
+			}
 			write("verify.sh", "#!/bin/sh\nprintf 'service_running=1\\ndirect_https_ok=1\\n'\n")
 			if tc.fail {
 				write("fail", "")
@@ -85,6 +92,22 @@ func TestDomainUpdateTransaction(t *testing.T) {
 			cmd.Dir = dir
 			cmd.Stdin = strings.NewReader(domainUpdateMocks + script)
 			out, err := cmd.CombinedOutput()
+			if tc.stale {
+				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 81 {
+					t.Fatalf("expected stale refusal 81: %v: %s", err, out)
+				}
+				raw, err := os.ReadFile(filepath.Join(dir, "domains.txt"))
+				if err != nil || string(raw) != "external.example\n" {
+					t.Fatalf("external list overwritten: %q, %v", raw, err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "trace")); !os.IsNotExist(err) {
+					t.Fatalf("unexpected service changes: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(dir, "stage")); !os.IsNotExist(err) {
+					t.Fatalf("stage was not removed: %v", err)
+				}
+				return
+			}
 			if tc.fail {
 				if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 84 {
 					t.Fatalf("expected rollback status 84: %v: %s", err, out)

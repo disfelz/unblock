@@ -1,4 +1,23 @@
+export interface Server {
+  ID:string; Name:string; Protocol:string; Host:string; Port:number; Unavailable:boolean; Session:boolean
+}
+export interface Router {
+  ID:string; Name:string; Host:string; Port:number; Username:string; Fingerprint:string; LegacyRSA:boolean
+  Model:string; Firmware:string; Checked:string; LastStatus:string; Profile:string; Preset:RoutePreset
+  Pilot:string; Upstream:string; Remembered:boolean; Session:boolean
+}
+export interface Library {
+  Servers: Server[]; Routers: Router[]; Active:string; Selected:string; Warning:string
+}
+export interface Settings {
+  RouterID:string; Profile:string; Preset:RoutePreset; Name:string; Upstream:string; Pilot:string
+}
+export interface ImportReport { Added:number; Duplicates:number; Rejected:string[] }
 export interface Connection {
+  router_id?: string
+  name?: string
+  remember?: boolean
+  use_legacy?: boolean
   host: string
   port: number
   username: string
@@ -27,6 +46,7 @@ export interface DevicePassport {
   has_xt_set?: boolean
   has_dnsmasq_ipset?: boolean
   dnsmasq_conf_dir?: string
+  available_ram_mb?: number
   total_ram_mb: number
   has_tun: boolean
   has_tproxy: boolean
@@ -158,6 +178,8 @@ export interface HostKeyChange {
 }
 
 export interface OptionalOverrides {
+  router_id?:string
+  profile_id?:string
   host: string
   port: number
   username: string
@@ -174,6 +196,13 @@ export interface OptionalOverrides {
 }
 
 export interface Bridge {
+  CheckEndpoint(id:string):Promise<string>
+  Library():Promise<Library>
+  SaveSettings(settings:Settings):Promise<void>
+  ForgetPassword(id:string):Promise<void>
+  ImportProfiles(raw:string,name:string,editID:string):Promise<ImportReport>
+  ImportLegacyProfiles():Promise<ImportReport>
+  DeleteProfile(id:string):Promise<void>
   DetectLocalClientIP(host: string): Promise<string>
   Discover(): Promise<{ ip: string; ssh_open: boolean }[]>
   GetDomains(): Promise<string[]>
@@ -183,10 +212,11 @@ export interface Bridge {
   ResetDomains(): Promise<string[]>
   DefaultDomainPreset(): Promise<string[]>
   LoadInstalledDomains(connection: Connection): Promise<string[]>
-  UpdateRouterDomains(request: { connection: Connection; domains: string[] }): Promise<{
+  UpdateRouterDomains(request: { connection: Connection; domains: string[]; expected_domains: string[] }): Promise<{
     domain_count: number
     static_cidr_count: number
     hot_reload: boolean
+    verify: ApplyResult['health']
   }>
   ImportDomainsFile(replace: boolean): Promise<DomainUpdateResult>
   InspectRouter(connection: Connection, trust?: HostKeyChange | null): Promise<InspectionResult>

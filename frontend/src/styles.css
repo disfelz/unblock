@@ -66,3 +66,40 @@ dialog h2 { margin: 0; font-size: 18px; }
 .iconBtn:hover { color: #ffb8bc; background: #2a2230; }
 .bulkArea { min-height: 148px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
 .domainNote { font-size: 12px; }
+
+main { width: min(100%, 700px); overflow-wrap: anywhere; }
+h2 { margin: 0; font-size: 17px; }
+.stack, fieldset, .domainBox, .pair, .address { grid-auto-columns: minmax(0, 1fr); }
+.stack > *, fieldset > *, .pair > *, .domainRow > *, .domainHead > * { min-width: 0; }
+.panel > fieldset { gap: 14px; }
+.server { display: grid; gap: 5px; padding: 12px 0; border-top: 1px solid #44465b; }
+.server .domainActions { margin-top: 4px; }
+.server .pass { font-size: 12px; }
+details { margin-top: 4px; }
+summary { line-height: 1.65; color: #d3cbff; font-size: 13px; }
+textarea.private:not(:focus) { -webkit-text-security: disc; }
+button:not(:disabled):hover { filter: brightness(1.13); }
+button.secondary:not(:disabled):hover { border-color: #b6a4ff; }
+.activity { position: sticky; bottom: 10px; padding: 12px; background: #212337; border: 1px solid #81769b; border-radius: 12px; }
+main > section[aria-label] { margin-top: 16px; }
+@media (max-width: 390px) {
+  main { padding: 14px 10px; }
+  .panel { padding: 13px; }
+  .pair, .domainRow, dl { grid-template-columns: minmax(0, 1fr); }
+  dt { margin-top: 6px; }
+  .checklist li { flex-wrap: wrap; }
+  h1 { font-size: 21px; }
+}
+
+fieldset, fieldset > *, .stack > *, .domainBox, .server { min-width: 0; }
+button, .domainHead > *, dd, code, .domainList, .diagnostics { overflow-wrap: anywhere; }
+dialog { width: min(460px, 94vw); max-height: 90vh; overflow-y: auto; }
+@media (max-width: 500px) {
+  header { flex-wrap: wrap; }
+  .pair, .domainRow { grid-template-columns: minmax(0, 1fr); }
+  .domainActions { flex-wrap: wrap; }
+}
+
+.checklist li > span { flex: 1 1 12em; min-width: 0; }
+.checklist li > strong { flex: 0 0 auto; max-width: 45%; overflow-wrap: normal; }
+input::placeholder, textarea::placeholder { color: #a7a9c1; opacity: 1; }

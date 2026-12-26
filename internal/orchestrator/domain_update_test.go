@@ -110,3 +110,50 @@ func TestUpdateDomainsStagesOnlyConfiguration(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckedUpdateRejectsStaleBeforeWriting(t *testing.T) {
+	f := &domainUpdateFixture{permFixture: permFixture{modes: map[string]string{}, files: map[string][]byte{
+		path.Join(domainTestBase, "permanent.json"): []byte(`{"mechanism":"tun_iptables"}`),
+		path.Join(domainTestBase, "domains.txt"):    []byte("example.org\nmedal.tv\n"),
+	}}}
+	p := &probe.DevicePassport{PersistentDir: domainTestBase, IsRoot: true, HasFlock: true}
+	o := New(all.DefaultRegistry(), singbox.New(), singbox.Upstream, nil)
+	_, err := o.updateDomainsWithBaseline(t.Context(), f, p, []string{"example.org", "new.example"}, []string{"example.org"})
+	if err == nil || !strings.Contains(err.Error(), "изменился") || len(f.modes) != 0 || f.script != "" {
+		t.Fatalf("stale edit was not rejected before writes: %v", err)
+	}
+}
+
+func TestCheckedUpdateStagesExactSource(t *testing.T) {
+	f := &domainUpdateFixture{permFixture: permFixture{modes: map[string]string{}, files: map[string][]byte{
+		path.Join(domainTestBase, "permanent.json"): []byte(`{"mechanism":"tun_iptables"}`),
+		path.Join(domainTestBase, "config.json"):    []byte(domainTestConfig),
+		path.Join(domainTestBase, "domains.txt"):    []byte("Example.ORG.\nmedal.tv\n"),
+	}}}
+	p := &probe.DevicePassport{PersistentDir: domainTestBase, IsRoot: true, HasFlock: true}
+	o := New(all.DefaultRegistry(), singbox.New(), singbox.Upstream, nil)
+	_, err := o.updateDomainsWithBaseline(t.Context(), f, p, []string{"example.org", "medal.tv", "new.example"}, []string{"medal.tv", "example.org"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var exact, name string
+	for file := range f.modes {
+		switch path.Base(file) {
+		case "domain-source.expected":
+			exact = string(f.files[file])
+		case "domain-source.name":
+			name = string(f.files[file])
+		}
+	}
+	if name != "domains.txt\n" || exact != "Example.ORG.\nmedal.tv\n" || !strings.Contains(f.script, "domain-source.expected") {
+		t.Fatalf("missing source guard; name=%q source=%q", name, exact)
+	}
+}
+
+func TestCheckedUpdateRequiresBaseline(t *testing.T) {
+	o := New(all.DefaultRegistry(), singbox.New(), singbox.Upstream, nil)
+	_, err := o.UpdateDomainsChecked(t.Context(), transport.Config{}, []string{"example.org"}, nil)
+	if err == nil || !strings.Contains(err.Error(), "прочитайте") {
+		t.Fatalf("missing baseline not rejected: %v", err)
+	}
+}
