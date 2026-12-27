@@ -13,7 +13,7 @@ w.go={app:{App:{Library:async()=>structuredClone(library),
 UpdateStatus:async()=>({current:'0.1.0-rc.2',auto:mode,preview:false,version:'',trusted:false,progress:-1,message:'Автономно'}),
 ConfigureUpdates:async(auto)=>{mode=auto},CheckUpdates:async(v)=>{assert.equal(v,'');updates++},
 SwitchServer:async(c,id,confirmed)=>{assert.equal(id,'a');assert.ok(confirmed);switched++;return {service_running:true,dns_ok:true,tunnel_https_ok:true}},
-Diagnose:async(c,name)=>{diagnostic++;return {Domain:name,Health:{service_running:true,dns_ok:true,tunnel_https_ok:true}}},
+Diagnose:async(c,name)=>{diagnostic++;return {Domain:name,Health:{service_running:true,dns_ok:true,direct_https_ok:true,tunnel_https_ok:true,probe_notices:['HTTPS через туннель (curl 60)']}}},
 DeleteProfile:async()=>{removed++;library.Servers=[];library.Selected=''},
 Discover:async()=>[{ip:'192.0.2.1',ssh_open:true}],DetectLocalClientIP:async()=>'192.0.2.2',GetDomains:async()=>['new.example'],InspectRouter:async()=>({passport:{is_root:true,model:'TEST',os_type:'MiWiFi',permanent_installed:true},compat:{supported:true,driver_name:'MiWiFi',summary:'Fixture',checks:[]}}),LoadInstalledDomains:async()=>init,DefaultDomainPreset:async()=>['example.org','youtube.com'],UpdateRouterDomains:async(req)=>{requests.push(req);if(reject)throw Error('Список на роутере изменился');return {domain_count:req.domains.length,static_cidr_count:1,hot_reload:true,verify:{service_running:true,dns_ok:true,tunnel_https_ok:null,direct_https_ok:true}}}}}};
 w.confirm=()=>true;w.eval(fs.readFileSync(path.join(dist,'assets',bundle),'utf8'));
@@ -31,7 +31,7 @@ await click([...w.document.querySelectorAll('input[type=checkbox]')].find(x=>x.p
 assert.equal(mode,true)
 await fill(password(),'fixture');await click(button('Проверить'))
 await click(button('Проверить службу, DNS и HTTPS'));assert.equal(diagnostic,1)
-assert.ok(w.document.body.textContent.includes('Работает'))
+assert.ok(w.document.body.textContent.includes('Работает'));assert.ok(w.document.body.textContent.includes('(curl 60)'))
 w.confirm=()=>false
 await click(button('Применить «Fixture» на роутере'));assert.equal(switched,0)
 w.confirm=()=>true

@@ -30,6 +30,7 @@ type HealthReport struct {
 	DNSOK            *bool             `json:"dns_ok"`
 	DirectHTTPSOK    *bool             `json:"direct_https_ok"`
 	TunnelDNSOK      *bool             `json:"tunnel_dns_ok"`
+	ProbeNotices     []string          `json:"probe_notices,omitempty"`
 	FailureHints     []string          `json:"failure_hints,omitempty"`
 	SanitizedLogTail string            `json:"sanitized_log_tail,omitempty"`
 	TunnelHTTPSOK    *bool             `json:"tunnel_https_ok"`
@@ -396,7 +397,16 @@ func healthReport(out string) HealthReport {
 			continue
 		}
 		switch key {
-		case "dns_probe_code", "direct_curl_code", "tunnel_curl_code", "tunnel_http_proxy_code", "tunnel_dns_curl_code", "direct_http_status", "tunnel_http_status":
+		case "router_epoch":
+			// Retain the drift flag only. Do not copy timestamps into reports.
+			epoch, err := strconv.ParseInt(value, 10, 64)
+			if err == nil && epoch >= 0 && epoch < 1<<34 {
+				if delta := time.Now().Unix() - epoch; delta > 600 || delta < -600 {
+					h.ProbeNotices = append(h.ProbeNotices, "Время на роутере отличается от ПК больше чем на 10 минут. Проверьте часы обоих устройств и синхронизацию NTP.")
+				}
+			}
+			continue
+		case "direct_fallback_curl_code", "tunnel_fallback_curl_code", "direct_fallback_http_status", "tunnel_fallback_http_status", "dns_probe_code", "direct_curl_code", "tunnel_curl_code", "tunnel_http_proxy_code", "tunnel_dns_curl_code", "direct_http_status", "tunnel_http_status":
 			n, err := strconv.Atoi(value)
 			if strings.HasSuffix(key, "_http_status") {
 				if err != nil || n < 100 || n > 599 {
@@ -436,6 +446,7 @@ func healthReport(out string) HealthReport {
 		}
 		h.RawDetails += key + "=" + value + "\n"
 	}
+	httpsNotices(&h)
 	return h
 }
 

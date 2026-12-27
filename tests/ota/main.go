@@ -45,12 +45,23 @@ func main() {
 	write(filepath.Join(out, "test.cer"), c.Raw)
 	flags := "-H windowsgui -s -w -X github.com/disfelz/unblock/internal/updater.publicKeys=" + base64.StdEncoding.EncodeToString(pk) +
 		" -X github.com/disfelz/unblock/internal/updater.projectSigners=" + releaseauth.Fingerprint(c)
+	// The pair shares one instance lock, isolated from the user's running app.
+	entry := filepath.Join(root, "main.go")
+	src, err := os.ReadFile(entry)
+	must(err)
+	lock := []byte("6c9d74d4-17c5-40f7-a213-76ec2a430d13")
+	if bytes.Count(src, lock) != 1 {
+		log.Fatal("could not isolate Wails instance lock")
+	}
+	testMain := filepath.Join(out, "main.go")
+	write(testMain, bytes.Replace(src, lock, []byte("61715639-9b48-4eb6-9255-ce23bedbecdf"), 1))
 	for _, v := range []string{"0.0.1", "0.0.2"} {
 		dir := filepath.Join(out, v)
 		must(os.Mkdir(dir, 0700))
 		source := filepath.Join(dir, "version.go")
 		write(source, []byte("package version\nconst Current = \""+v+"\"\n"))
 		overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{
+			entry: testMain,
 			filepath.Join(root, "internal", "version", "version.go"):         source,
 			filepath.Join(root, "internal", "updater", "fixture_windows.go"): filepath.Join(root, "tests", "ota", "transport.go.txt"),
 		}})

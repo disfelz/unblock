@@ -20,7 +20,7 @@ func TestSealedEnrollment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := enroll("offline", encoding.EncodeToString(pub[:]), "test")
+	result, err := enroll("offline", encoding.EncodeToString(pub[:]), "test", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,5 +97,32 @@ func TestSealedEnrollment(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+	}
+}
+
+func TestIndependentOTAEnrollment(t *testing.T) {
+	pub, priv, err := box.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := enroll("offline", encoding.EncodeToString(pub[:]), "test", false)
+	if err != nil || len(result.Public) != 1 || len(result.Encrypted) != 1 {
+		t.Fatal("must only enroll Ed25519")
+	}
+	ct, err := encoding.DecodeString(result.Encrypted["OTA_ED25519_SEED"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, ok := box.OpenAnonymous(nil, ct, pub, priv)
+	if !ok {
+		t.Fatal("cannot read test envelope")
+	}
+	seed, err := encoding.DecodeString(string(b))
+	if err != nil || len(seed) != ed25519.SeedSize {
+		t.Fatal("wrong seed")
+	}
+	want := encoding.EncodeToString(ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey))
+	if result.Public["OTA_PUBLIC_KEYS"] != want {
+		t.Fatal("wrong verification key")
 	}
 }

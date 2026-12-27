@@ -78,6 +78,7 @@ function PilotSummary({ data, blockedOnly }: { data: ApplyResult; blockedOnly: b
       <dt>Чистота отката</dt><dd><Outcome value={data.cleanup?.clean ?? false} yes="Подтверждена" no="Требуется проверка" /></dd>
     </dl>
     {data.warnings?.map(w => <p className="warning" key={w}>{w}</p>)}
+    {health.probe_notices?.map(w => <p className="warning" key={w}>{w}</p>)}
     {health.failure_hints?.map(w => <p className="warning" key={w}>{w}</p>)}
     {data.cleanup_error && <p role="alert" className="fail">{data.cleanup_error}</p>}
     <details>
@@ -157,8 +158,8 @@ export default function App() {
   const connection = {router_id:library.Active, host, port, username:username.trim(), password, fingerprint, legacyRSA, name:name.trim(), remember, use_legacy:legacy}
   const signature = JSON.stringify([library.Active, library.Selected, routePreset, chosenIP, upstream, domains])
   const status = busy ? 'Операция выполняется' : problem ? 'Есть проблема' : !passport ? 'Не проверено' :
-    installed && verifiedHealth?.service_running && verifiedHealth.tunnel_https_ok === true && verifiedHealth.dns_ok === true ? 'Работает' :
-    installed && verifiedHealth && (!verifiedHealth.service_running || verifiedHealth.tunnel_https_ok === false || verifiedHealth.dns_ok === false) ? 'Есть проблема' :
+    installed && verifiedHealth?.service_running && verifiedHealth.direct_https_ok === true && verifiedHealth.tunnel_https_ok === true && verifiedHealth.dns_ok === true ? 'Работает' :
+    installed && verifiedHealth && (!verifiedHealth.service_running || verifiedHealth.direct_https_ok === false || verifiedHealth.tunnel_https_ok === false || verifiedHealth.dns_ok === false) ? 'Есть проблема' :
     installed ? 'Установлен · проверьте работу' : 'Не установлен'
 
   const filteredDomains = domainFilter.trim()
@@ -683,6 +684,7 @@ export default function App() {
               <button type="button" className="secondary" onClick={()=>save()}>Сохранить параметры</button>
             </fieldset>
           </details>
+          <p className="caption">Проверка HTTPS использует example.com. При ошибке TLS дополнительно проверяется 1.1.1.1, проверка сертификатов остаётся включённой.</p>
           <button type="button" disabled={!credentials||!server||!domainsReady||bulkMode} onClick={()=>void run('wizard')}>Запустить тест на 60 секунд</button>
           {!bulkMode&&signature===pilotSignature&&compat.can_persist&&<button type="button" disabled={!credentials} onClick={()=>void run('wizard',undefined,true)}>Установить на всю сеть</button>}
         </>}
@@ -730,6 +732,7 @@ export default function App() {
                   <dt>DNS через туннель</dt><dd><Outcome value={domainVerify.tunnel_dns_ok} /></dd>
                   <dt>HTTPS через туннель</dt><dd><Outcome value={domainVerify.tunnel_https_ok} /></dd>
                 </dl>
+                {domainVerify.probe_notices?.map(w=><p className="warning" key={w}>{w}</p>)}
                 <p className="caption">Проверки выполнялись на роутере. Работа конкретного приложения на ПК или телефоне не подтверждена.</p>
               </section>}
             </>}

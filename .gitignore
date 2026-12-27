@@ -4,6 +4,7 @@ dist/
 build/bin/
 build/*.stderr
 *.exe
+cmd/unblock-cli/version_windows_amd64.syso
 *.dll
 *.so
 *.dylib

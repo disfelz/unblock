@@ -612,6 +612,7 @@ export namespace orchestrator {
 	    dns_ok?: boolean;
 	    direct_https_ok?: boolean;
 	    tunnel_dns_ok?: boolean;
+	    probe_notices?: string[];
 	    failure_hints?: string[];
 	    sanitized_log_tail?: string;
 	    tunnel_https_ok?: boolean;
@@ -628,6 +629,7 @@ export namespace orchestrator {
 	        this.dns_ok = source["dns_ok"];
 	        this.direct_https_ok = source["direct_https_ok"];
 	        this.tunnel_dns_ok = source["tunnel_dns_ok"];
+	        this.probe_notices = source["probe_notices"];
 	        this.failure_hints = source["failure_hints"];
 	        this.sanitized_log_tail = source["sanitized_log_tail"];
 	        this.tunnel_https_ok = source["tunnel_https_ok"];

@@ -84,7 +84,7 @@ export default function Diagnostics({connection,busy,passport:p,profileID,profil
         </dl>
         {p.permanent_installed && <>
           <button type="button" className="secondary" onClick={()=>diagnose('')}>Проверить службу, DNS и HTTPS</button>
-          <p className="caption">Роутер запросит example.com напрямую и через туннель. Такая проверка не подтверждает вход в аккаунт или доступ к отдельному сервису.</p>
+          <p className="caption">Роутер проверит example.com напрямую и через туннель. При ошибке TLS будет проверен второй узел 1.1.1.1. Такая проверка не подтверждает вход в аккаунт или доступ к отдельному сервису.</p>
         </>}
         {details && <dl>
           <dt>По данным установки</dt><dd>{details.Engine || 'Версия неизвестна'} · {details.Mechanism || 'Механизм неизвестен'}</dd>
@@ -99,6 +99,7 @@ export default function Diagnostics({connection,busy,passport:p,profileID,profil
           <dt>Прямой HTTPS</dt><dd>{yes(health.direct_https_ok)}</dd>
           <dt>HTTPS через туннель</dt><dd>{yes(health.tunnel_https_ok)}</dd>
         </dl>}
+        {health?.probe_notices?.map(w=><p className="warning" key={w}>{w}</p>)}
         <label>Домен для проверки<input placeholder="medal.tv" value={domain} onChange={e=>{setDomain(e.target.value);setSite(undefined)}}/></label>
         <button type="button" className="secondary" disabled={!domain.trim()} onClick={()=>diagnose(domain.trim())}>Запросить DNS и проверить маршрут</button>
         {site && <>

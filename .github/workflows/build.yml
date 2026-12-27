@@ -51,6 +51,8 @@ jobs:
       - run: go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.1
       - name: Build GUI and frontend
         run: wails build ${{ matrix.flags }}
+      - if: runner.os == 'Windows'
+        run: go run ./cmd/cli-resource
       - run: go build -o build/bin/${{ matrix.cli }} ./cmd/unblock-cli
       # Native WebView2 UI Automation uses an interactive Windows session (REPRO/ACCEPTANCE.md).
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

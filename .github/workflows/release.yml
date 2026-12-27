@@ -17,6 +17,8 @@ jobs:
     if: github.ref_name == vars.UNBLOCK_ENROLL && github.ref_name != 'v0.1.0-rc.1'
     runs-on: ubuntu-24.04
     environment: release-enrollment
+    outputs:
+      public_key: ${{ steps.public.outputs.key }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
@@ -27,25 +29,54 @@ jobs:
       - run: go mod download && go mod verify && go build -o ./enroll ./cmd/release-tools
       - name: Seal new identities to the GitHub environment
         env:
+          WINDOWS_SIGNING_PROVIDER: ${{ vars.WINDOWS_SIGNING_PROVIDER }}
           UNBLOCK_ENROLL: ${{ vars.UNBLOCK_ENROLL }}
           SIGNING_ENV_KEY_ID: ${{ vars.SIGNING_ENV_KEY_ID }}
           SIGNING_ENV_PUBLIC_KEY: ${{ vars.SIGNING_ENV_PUBLIC_KEY }}
         run: ./enroll enroll
+      - id: public
+        run: |
+          echo "key=$(jq -er .public.OTA_PUBLIC_KEYS enrollment.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: sealed-enrollment
           path: enrollment.json
           retention-days: 1
           if-no-files-found: error
+  confirm-key:
+    name: Verify the enrolled Ed25519 key
+    needs: enroll
+    environment: release-signing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+        with:
+          go-version: '1.26'
+      - run: go mod download && go mod verify && go build -trimpath -o ./key-check ./cmd/sign-update
+      - name: Confirm secret and public key match without producing a release
+        env:
+          OTA_PUBLIC_KEYS: ${{ needs.enroll.outputs.public_key }}
+          OTA_ED25519_SEED: ${{ secrets.OTA_ED25519_SEED }}
+        run: ./key-check --verify-key
   windows:
     if: >-
       always() && !cancelled() && github.ref_name != 'v0.1.0-rc.1' &&
       needs.verify.result == 'success' &&
-      (needs.enroll.result == 'success' || needs.enroll.result == 'skipped')
-    needs: [verify, enroll]
+      ((needs.enroll.result == 'success' && needs.confirm-key.result == 'success') ||
+       (needs.enroll.result == 'skipped' && needs.confirm-key.result == 'skipped')) &&
+      (vars.WINDOWS_SIGNING_PROVIDER == 'pfx' || vars.WINDOWS_SIGNING_PROVIDER == 'signpath' ||
+       vars.WINDOWS_SIGNING_PROVIDER == 'project')
+    needs: [verify, enroll, confirm-key]
+    permissions:
+      contents: read
+      actions: read
     environment: release-signing
     env:
       OTA_PUBLIC_KEYS: ${{ vars.OTA_PUBLIC_KEYS }}
+      WINDOWS_SIGNING_PROVIDER: ${{ vars.WINDOWS_SIGNING_PROVIDER }}
       WINDOWS_SIGNER_PINS: ${{ vars.WINDOWS_SIGNER_PINS }}
       WINDOWS_SIGNING_CERT: ${{ vars.WINDOWS_SIGNING_CERT }}
     runs-on: windows-latest
@@ -74,21 +105,22 @@ jobs:
         run: |
           if ($env:OTA_PUBLIC_KEYS -cnotmatch '^[A-Za-z0-9+/]{43}=(,[A-Za-z0-9+/]{43}=)*$') { throw 'OTA_PUBLIC_KEYS missing or malformed' }
           $ld = "-X github.com/disfelz/unblock/internal/updater.publicKeys=$env:OTA_PUBLIC_KEYS"
-          if ($env:WINDOWS_SIGNER_PINS) {
+          if ($env:WINDOWS_SIGNING_PROVIDER -eq 'project') {
             if (!$env:WINDOWS_SIGNING_CERT -or $env:WINDOWS_SIGNER_PINS -cnotmatch '^[a-f0-9]{64}(,[a-f0-9]{64})*$') { throw 'Malformed project signer configuration' }
             $ld += " -X github.com/disfelz/unblock/internal/updater.projectSigners=$env:WINDOWS_SIGNER_PINS"
-          } elseif ($env:WINDOWS_SIGNING_CERT) { throw 'Missing project signer pins' }
+          } elseif ($env:WINDOWS_SIGNING_CERT -or $env:WINDOWS_SIGNER_PINS) { throw 'Unexpected private certificate configuration' }
           wails build -platform windows/amd64 -webview2 error -trimpath -ldflags "$ld"
+      - run: go run ./cmd/cli-resource
       - run: go build -trimpath -o build/bin/unblock-cli.exe ./cmd/unblock-cli
       - run: go build -trimpath -o build/bin/release-tools.exe ./cmd/release-tools
       - run: go build -trimpath -o build/bin/sign-update.exe ./cmd/sign-update
       - name: Sign both Windows binaries with the pinned project certificate
-        if: env.WINDOWS_SIGNER_PINS != ''
+        if: env.WINDOWS_SIGNING_PROVIDER == 'project'
         env:
           WINDOWS_SIGNING_KEY: ${{ secrets.WINDOWS_SIGNING_KEY }}
         run: ./build/bin/release-tools.exe sign
       - name: Sign both Windows binaries using a publicly trusted certificate
-        if: env.WINDOWS_SIGNER_PINS == ''
+        if: env.WINDOWS_SIGNING_PROVIDER == 'pfx'
         env:
           PFX: ${{ secrets.WINDOWS_PFX_BASE64 }}
           PFX_PASSWORD: ${{ secrets.WINDOWS_PFX_PASSWORD }}
@@ -100,6 +132,42 @@ jobs:
             $sig = Set-AuthenticodeSignature -FilePath $file -Certificate $cert -HashAlgorithm SHA256 -TimestampServer http://timestamp.digicert.com
             if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate) { throw 'Windows signing failed' }
           }
+      - name: Stage the two Windows binaries for SignPath
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        id: unsigned
+        with:
+          name: input-for-signpath-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            build/bin/UNBLOCK.exe
+            build/bin/unblock-cli.exe
+      - name: SignPath Authenticode
+        if: env.WINDOWS_SIGNING_PROVIDER == 'signpath'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+      - name: Require matching trusted publisher and timestamp on both binaries
+        if: env.WINDOWS_SIGNING_PROVIDER != 'project'
+        run: |
+          $issuer = $null
+          foreach ($name in 'UNBLOCK.exe','unblock-cli.exe') {
+            $file = "build/bin/$name"
+            if ($env:WINDOWS_SIGNING_PROVIDER -eq 'signpath') {
+              Copy-Item -LiteralPath "signed/$name" -Destination $file -ErrorAction Stop
+            }
+            $sig = Get-AuthenticodeSignature -LiteralPath $file
+            if ($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or !$sig.SignerCertificate) { throw 'Trusted timestamped Windows signature required' }
+            if ($issuer -and $issuer -ne $sig.SignerCertificate.Subject) { throw 'Inconsistent Windows publishers' }
+            $issuer = $sig.SignerCertificate.Subject
+          }
       - name: Prepare GUI-only signed update
         env:
           OTA_ED25519_SEED: ${{ secrets.OTA_ED25519_SEED }}
@@ -107,7 +175,12 @@ jobs:
           Compress-Archive -LiteralPath build/bin/UNBLOCK.exe -DestinationPath UNBLOCK-update-windows-amd64.zip
           ./build/bin/sign-update.exe
       - name: Package Windows binaries and documentation
-        run: Compress-Archive -LiteralPath build/bin/UNBLOCK.exe,build/bin/unblock-cli.exe,LICENSE,README.md,CHANGELOG.md,docs/OTA.md,REPRO/ACCEPTANCE.md -DestinationPath UNBLOCK-windows-amd64.zip
+        run: |
+          New-Item -ItemType Directory -Path staging/docs,staging/REPRO | Out-Null
+          Copy-Item -LiteralPath build/bin/UNBLOCK.exe,build/bin/unblock-cli.exe,LICENSE,README.md,CHANGELOG.md -Destination staging
+          Copy-Item -LiteralPath docs/OTA.md -Destination staging/docs
+          Copy-Item -LiteralPath REPRO/ACCEPTANCE.md -Destination staging/REPRO
+          Compress-Archive -Path staging/* -DestinationPath UNBLOCK-windows-amd64.zip
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-windows-amd64
@@ -149,7 +222,9 @@ jobs:
 
   # Publish RC.2 only after the signed artifacts are verified on Windows.
   publish:
-    if: github.ref_name != 'v0.1.0-rc.1' && github.ref_name != 'v0.1.0-rc.2'
+    if: >-
+      always() && !cancelled() && needs.windows.result == 'success' && needs.cli.result == 'success' &&
+      github.ref_name != 'v0.1.0-rc.1' && github.ref_name != 'v0.1.0-rc.2'
     needs: [windows, cli]
     runs-on: ubuntu-24.04
     permissions:

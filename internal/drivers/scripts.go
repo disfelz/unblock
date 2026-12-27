@@ -1024,22 +1024,36 @@ probe_https() {
     http=""
     if command -v curl >/dev/null 2>&1; then
         code=0
-        http=$(curl -4 -q -fsSI --max-time 12 -o /dev/null -w '%{http_code}' "$@" https://example.com/ 2>/dev/null) || code=$?
+        http=$(curl -q -4 -fsSI --max-time 12 -o /dev/null -w '%{http_code}' "$@" https://example.com/ 2>/dev/null) || code=$?
     fi
 }
 report_https() {
     kind=$1
+    shift
+    ok=0
     case "$code" in
-        0) ok=1 ;;
+        0) case "$http" in 2[0-9][0-9]) ok=1 ;; esac ;;
         unavailable) ok=unknown ;;
-        *) ok=0 ;;
+        35|51|60)
+            # A different TLS origin can distinguish a rejected certificate on
+            # example.com from a failure of this route. Never retry unverified.
+            fallback_code=0
+            fallback_http=$(curl -q -4 -fsS --max-time 5 -o /dev/null -w '%{http_code}' "$@" https://1.1.1.1/cdn-cgi/trace 2>/dev/null) || fallback_code=$?
+            if [ "$fallback_code" = 0 ] && [ "$fallback_http" = 200 ]; then ok=1; fi
+            printf '%s_fallback_curl_code=%s\n' "$kind" "$fallback_code"
+            case "$fallback_http" in
+                [1-5][0-9][0-9]) printf '%s_fallback_http_status=%s\n' "$kind" "$fallback_http" ;;
+            esac
+            ;;
     esac
     printf '%s_https_ok=%s\n%s_curl_code=%s\n' "$kind" "$ok" "$kind" "$code"
     case "$http" in
         [1-5][0-9][0-9]) printf '%s_http_status=%s\n' "$kind" "$http" ;;
     esac
 }
-(probe_https --noproxy '*'; report_https direct) &
+clock=$(date +%s 2>/dev/null || :)
+case "$clock" in ''|*[!0-9]*) ;; *) printf 'router_epoch=%s\n' "$clock" ;; esac
+(probe_https --noproxy '*'; report_https direct --noproxy '*') &
 direct_pid=$!
 set -- --noproxy '' -x http://127.0.0.1:17893
 probe_https "$@"
@@ -1048,17 +1062,17 @@ if [ "$code" != 0 ] && [ "$code" != unavailable ]; then
     set -- --noproxy '' --socks5-hostname 127.0.0.1:17893
     probe_https "$@"
 fi
-report_https tunnel
+report_https tunnel "$@"
 if [ "$code" = unavailable ]; then
     echo 'tunnel_dns_ok=unknown'
 else
     if [ "$code" = 7 ]; then set -- --noproxy '' -x http://127.0.0.1:17893; fi
     # Primary: binary DoH directly to 1.1.1.1 (no hostname resolution needed, proven on MiWiFi).
     dns_proxy_code=0
-    curl -4 -q -fsS --max-time 10 "$@" -H 'accept: application/dns-message' -o /dev/null 'https://1.1.1.1/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE' 2>/dev/null || dns_proxy_code=$?
+    curl -q -4 -fsS --max-time 10 "$@" -H 'accept: application/dns-message' -o /dev/null 'https://1.1.1.1/dns-query?dns=AAABAAABAAAAAAAAB2V4YW1wbGUDY29tAAABAAE' 2>/dev/null || dns_proxy_code=$?
     if [ "$dns_proxy_code" -ne 0 ]; then
         dns_proxy_code=0
-        answer=$(curl -4 -q -fsS --max-time 6 --max-filesize 8192 "$@" 'https://dns.google/resolve?name=example.com&type=A' 2>/dev/null) || dns_proxy_code=$?
+        answer=$(curl -q -4 -fsS --max-time 6 --max-filesize 8192 "$@" 'https://dns.google/resolve?name=example.com&type=A' 2>/dev/null) || dns_proxy_code=$?
         if [ "$dns_proxy_code" -eq 0 ] && printf '%s\n' "$answer" | tr -d '[:space:]' | grep -Eq '"Status":0[,}]'; then
             dns_proxy_code=0
         elif [ "$dns_proxy_code" -eq 0 ]; then

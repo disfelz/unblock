@@ -41,7 +41,7 @@ func seal(key *[32]byte, data []byte) (string, error) {
 	return encoding.EncodeToString(sealed), nil
 }
 
-func enroll(id, receiver, tag string) (enrollment, error) {
+func enroll(id, receiver, tag string, project bool) (enrollment, error) {
 	var result enrollment
 	b, err := encoding.DecodeString(receiver)
 	if err != nil || len(b) != 32 || id == "" {
@@ -53,30 +53,37 @@ func enroll(id, receiver, tag string) (enrollment, error) {
 		return result, err
 	}
 	defer clear(sk)
+	seed := sk.Seed()
+	defer clear(seed)
+	encSeed, err := seal(target, seed)
+	if err != nil {
+		return result, err
+	}
+	result = enrollment{
+		KeyID: id, Tag: tag, Public: map[string]string{"OTA_PUBLIC_KEYS": encoding.EncodeToString(pub)},
+		Encrypted: map[string]string{"OTA_ED25519_SEED": encSeed},
+	}
+	// A publicly trusted Windows signing provider manages its own keys.
+	if !project {
+		return result, nil
+	}
 	k, c, err := signing.Issue("UNBLOCK project (disfelz)")
 	if err != nil {
 		return result, err
 	}
-	seed := sk.Seed()
-	defer clear(seed)
 	der, err := x509.MarshalPKCS8PrivateKey(k)
 	if err != nil {
 		return result, err
 	}
 	defer clear(der)
-	encSeed, err := seal(target, seed)
-	if err != nil {
-		return result, err
-	}
 	encSigner, err := seal(target, der)
 	if err != nil {
 		return result, err
 	}
-	return enrollment{KeyID: id, Tag: tag, Public: map[string]string{
-		"OTA_PUBLIC_KEYS":      encoding.EncodeToString(pub),
-		"WINDOWS_SIGNING_CERT": encoding.EncodeToString(c.Raw),
-		"WINDOWS_SIGNER_PINS":  releaseauth.Fingerprint(c),
-	}, Encrypted: map[string]string{"OTA_ED25519_SEED": encSeed, "WINDOWS_SIGNING_KEY": encSigner}}, nil
+	result.Public["WINDOWS_SIGNING_CERT"] = encoding.EncodeToString(c.Raw)
+	result.Public["WINDOWS_SIGNER_PINS"] = releaseauth.Fingerprint(c)
+	result.Encrypted["WINDOWS_SIGNING_KEY"] = encSigner
+	return result, nil
 }
 
 func signWindows() error {
@@ -134,7 +141,7 @@ func main() {
 		if os.Getenv("UNBLOCK_ENROLL") != tag {
 			log.Fatal("not an enrollment run")
 		}
-		sealed, err := enroll(os.Getenv("SIGNING_ENV_KEY_ID"), os.Getenv("SIGNING_ENV_PUBLIC_KEY"), tag)
+		sealed, err := enroll(os.Getenv("SIGNING_ENV_KEY_ID"), os.Getenv("SIGNING_ENV_PUBLIC_KEY"), tag, os.Getenv("WINDOWS_SIGNING_PROVIDER") == "project")
 		if err != nil {
 			log.Fatal(err)
 		}

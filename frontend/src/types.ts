@@ -125,6 +125,7 @@ export interface ApplyResult {
     tunnel_https_ok: boolean | null
     tunnel_dns_ok: boolean | null
     failure_hints?: string[]
+    probe_notices?: string[]
     sanitized_log_tail?: string
     probe_codes?: Record<string, string>
   }
